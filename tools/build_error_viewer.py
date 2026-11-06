@@ -39,13 +39,32 @@ viz = {r["test_idx"]: r for r in json.load(open(f"{a.runs}/viz/seed0/viz.json"))
 topics = {x["img"]: x for x in json.load(open(a.topics))["annotations"]}
 Q = json.load(open(a.queries))
 sent_rank = {}  # (test_idx, sentence index in our split) -> {"e4": rank, "b3": rank}
+in77 = {}  # (test_idx, sentence index) -> True if the whole sentence lies within CLIP's first 77 tokens
 for key, path in [("e4", a.sent_e4), ("b3", a.sent_b3)]:
     if path:
         R = pd.read_csv(path)
         assert len(R) == len(Q), f"{path} does not match the queries"
-        for q, r in zip(Q, R.rank_first):
+        for q, r, e in zip(Q, R.rank_first, R.end_token):
             d = sent_rank.setdefault((q["test_idx"], q["sent_idx"]), {})
             d[key] = min(int(r), d.get(key, 10**9))
+            in77[(q["test_idx"], q["sent_idx"])] = in77.get((q["test_idx"], q["sent_idx"]), True) and e <= 77
+
+
+def within77(
+    i, n
+):  # per sentence: True / False from the tokenizer counts, unlabelled sentences inferred by order
+    known = {k: in77[(i, k)] for k in range(n) if (i, k) in in77}
+    out = []
+    for k in range(n):
+        if k in known:
+            out.append(known[k])
+        elif any(not v for j, v in known.items() if j < k):
+            out.append(False)  # an earlier sentence already runs past the limit
+        elif any(v for j, v in known.items() if j > k):
+            out.append(True)  # a later sentence is still inside it
+        else:
+            out.append(None)
+    return out
 
 
 def ranks_top(S, k):  # rank of the true item per row (ties count against it) and the top-k indices
@@ -72,7 +91,7 @@ for i, r in D.iterrows():
     if r.IMAGE_FILE in topics:
         t = topics[r.IMAGE_FILE]
         lab = [(k, mask(s, r.AUTHOR)) for k in ["content", "form", "context"] for s in t[k]]
-    out_s = []
+    out_s, w77 = [], within77(i, len(ss))
     for k, s in enumerate(ss):
         best = max(lab, key=lambda x: difflib.SequenceMatcher(None, s, x[1]).ratio(), default=None)
         typ = best[0] if best and difflib.SequenceMatcher(None, s, best[1]).ratio() >= 0.8 else ""
@@ -82,6 +101,7 @@ for i, r in D.iterrows():
                 "type": typ,
                 "w": round(v["weight"][k] * len(ss), 2) if v else None,  # 1 = uniform weight
                 "view": int(np.argmax(v["view_cos"][k])) if v else None,
+                "in77": w77[k],
                 **{f"r_{m}": x for m, x in sent_rank.get((i, k), {}).items()},
             }
         )
@@ -98,6 +118,7 @@ for i, r in D.iterrows():
             "topics": r.IMAGE_FILE in topics,
             "desc": desc,
             "sents": out_s,
+            "extra": sents(desc)[len(ss) :],  # sentences past E4's 16-sentence limit
             "t2i": {m: t2i[m][0][i] for m in t2i} | {f"{m}_top": t2i[m][1][i] for m in t2i},
             "i2t": {m: i2t[m][0][i] for m in i2t} | {f"{m}_top": i2t[m][1][i] for m in i2t},
         }

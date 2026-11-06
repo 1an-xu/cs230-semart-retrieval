@@ -66,6 +66,10 @@ h3 { margin: 22px 0 8px; font-size: 15px; }
 .sent .nums { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.5; }
 .wbar { height: 4px; background: var(--chip); border-radius: 2px; margin-top: 3px; overflow: hidden; }
 .wbar i { display: block; height: 100%; background: var(--accent); }
+.fullq { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); line-height: 1.65; font-size: 14px; }
+.fullq .out { color: var(--muted); background: var(--chip); border-radius: 3px; }
+.fullq .extra { color: var(--muted); text-decoration: line-through; }
+.fullq .cut { display: inline-block; margin: 0 4px; padding: 0 6px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); font-size: 11px; font-weight: 600; }
 .strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
 .cand { flex: 0 0 150px; font-size: 12px; }
 .cand img { width: 150px; height: 120px; object-fit: cover; border-radius: 6px; border: 3px solid transparent; cursor: zoom-in; }
@@ -177,7 +181,17 @@ function renderItem() {
     <div class="chips">${rk('t2i', 'e4')}${rk('t2i', 'b3')}${rk('i2t', 'e4')}${rk('i2t', 'b3')}${x.rare ? '<span class="chip warn">rare artist</span>' : ''}${x.topics ? '' : '<span class="chip">no topic labels</span>'}</div>
     <div class="tags"><b>Error type</b><div class="tb">${TAGS.map(g => `<button data-tag="${esc(g)}" class="${t.tags.includes(g) ? 'on' : ''}">${esc(g)}</button>`).join('')}</div>
     <textarea id="note" placeholder="Note (saved in this browser)">${esc(t.note)}</textarea></div></div></div>`;
-  h += `<h3>Description as the model sees it (names masked) · ${x.sents.length} sentence${x.sents.length === 1 ? '' : 's'}</h3>
+  const nsAll = x.sents.length + x.extra.length, words = x.desc.split(/\s+/).length;
+  let fq = '', cutShown = false;
+  x.sents.forEach((s, k) => {
+    if (s.in77 === false && !cutShown) { fq += '<span class="cut">B3 stops reading here (77 tokens)</span>'; cutShown = true; }
+    fq += `<span class="${s.in77 === false ? 'out' : ''}">${esc(s.t)}</span> `;
+  });
+  if (x.extra.length) fq += '<span class="cut">E4 stops reading here (16 sentences)</span>' + x.extra.map(s => `<span class="extra">${esc(s)}</span>`).join(' ');
+  h += `<h3>Full query (names masked) · ${words} words · ${nsAll} sentence${nsAll === 1 ? '' : 's'}</h3>
+    <div class="hint">Grey: past B3's 77-token limit, partly or wholly unread by B3 (tokenizer counts; unlabelled sentences inferred from their neighbours). Struck through: past E4's 16-sentence limit.</div>
+    <div class="fullq">${fq}</div>`;
+  h += `<h3>Sentence by sentence</h3>
     <div class="hint">Topic from Bai et al. · weight = aggregator weight × number of sentences (1 = uniform) · view = E4's best-matching tile · rank = this sentence alone as a query (E4 / B3)</div>`;
   x.sents.forEach((s, k) => {
     const w = s.w == null ? null : Math.min(s.w / 3, 1);
