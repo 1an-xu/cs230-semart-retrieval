@@ -5,7 +5,7 @@
 set -u; source /opt/pytorch/bin/activate; cd ~/sr
 until grep -q "SWEEP DONE" sweep.log; do sleep 60; done
 C="--data data/SemArt --feats out/feats --tok clip_tok"; O=out/ours
-run() { n=$1; shift; [ -f $O/$n/seed0/DONE ] && return; echo "=== $n $*"; python code/train_ours.py $C --out $O/$n "$@" || echo "=== $n FAILED"; }
+run() { n=$1; shift; [ -f $O/$n/seed0/DONE ] && return; echo "=== $n $*"; python ours/train_ours.py $C --out $O/$n "$@" || echo "=== $n FAILED"; }
 run E1_author0.5 --text sent --image global --eps 0.5 --alpha author=1
 run E4_ep25 --text sent --image tiles --local --epochs 25 --patience 5
 echo "=== SWEEP2 DONE"
