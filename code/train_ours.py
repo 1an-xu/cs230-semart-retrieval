@@ -43,6 +43,7 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms as T
 
 from models import MAXS, LoRA, Aggregator, TileTransformer, Head
+from losses import soft_targets, soft_target_infonce, infonce
 
 p = argparse.ArgumentParser()
 p.add_argument("--data", required=True)
@@ -438,12 +439,8 @@ def summary(S):
     return ti, it, sum(ti[k] + it[k] for k in ["R@1", "R@5", "R@10"])
 
 
-def targets(idx):  # soft targets q [B, B] (rows sum to 1, symmetric before normalisation)
-    Q = torch.eye(len(idx))
-    if a.eps > 0:
-        M = sum(w * (codes[f][idx][:, None] == codes[f][idx][None]).float() for f, w in alpha.items())
-        Q = Q + a.eps * M * (1 - torch.eye(len(idx)))
-    return (Q / Q.sum(1, keepdim=True)).to(dev)
+def targets(idx):  # metadata soft targets for batch idx (losses.soft_targets); identity when --eps 0
+    return soft_targets({f: codes[f][idx] for f in alpha}, alpha, a.eps).to(dev)
 
 
 opt = torch.optim.AdamW(
@@ -512,11 +509,9 @@ for ep in range(1, a.epochs + 1):
         same += same_key_share(idx)
         lg = logit_scale.exp().clamp(max=100) * score(v, E, owner, u, V).T  # images x texts
         Q = targets(idx)
-        loss = (-(Q * F.log_softmax(lg, 1)).sum(1).mean() - (Q * F.log_softmax(lg.T, 1)).sum(1).mean()) / 2
-        if a.local_loss > 0:
-            ll = logit_scale.exp().clamp(max=100) * score.last_local
-            y = torch.arange(len(idx), device=dev)
-            loss = loss + a.local_loss * (F.cross_entropy(ll, y) + F.cross_entropy(ll.T, y)) / 2
+        loss = soft_target_infonce(lg, Q)
+        if a.local_loss > 0:  # auxiliary loss on the local (sentence-tile) score alone
+            loss = loss + a.local_loss * infonce(logit_scale.exp().clamp(max=100) * score.last_local)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(lora_p + new_p + mix_p + [logit_scale], a.clip)
