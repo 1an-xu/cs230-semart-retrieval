@@ -23,6 +23,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from metrics import ranks, metrics
+
 p = argparse.ArgumentParser()
 p.add_argument("--stage1", required=True)
 p.add_argument("--out", required=True)
@@ -88,19 +90,6 @@ class Ranker(nn.Module):
 
 model = Ranker(a.d, a.layers).to(dev)
 print("ranker parameters", sum(q.numel() for q in model.parameters()), flush=True)
-
-
-def ranks(S):
-    return (S >= S.diag()[:, None]).sum(1).numpy()
-
-
-def metrics(r):
-    return {
-        "R@1": (r <= 1).mean() * 100,
-        "R@5": (r <= 5).mean() * 100,
-        "R@10": (r <= 10).mean() * 100,
-        "MedR": float(np.median(r)),
-    }
 
 
 ALPHAS = [0.25, 0.5, 1, 2, 4, 8, 16]
