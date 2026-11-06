@@ -28,7 +28,6 @@
 #        --eps 0.1 --frac 0.5 --seed 0 --limit N]
 import argparse
 import os
-import re
 import json
 import time
 import math
@@ -44,6 +43,8 @@ from torchvision import transforms as T
 
 from models import MAXS, LoRA, Aggregator, TileTransformer, Head
 from losses import soft_targets, soft_target_infonce, infonce
+from text import mask, sents, tokenize
+from metrics import ranks, metrics, summary
 
 p = argparse.ArgumentParser()
 p.add_argument("--data", required=True)
@@ -113,54 +114,13 @@ if a.frac < 1:
     )
     D["train"], X["train"] = D["train"].iloc[keep].reset_index(drop=True), X["train"][keep]
 rare = (D["test"].AUTHOR.map(rd("train").AUTHOR.value_counts()).fillna(0) < 30).to_numpy()
-PART = {
-    "van",
-    "von",
-    "der",
-    "den",
-    "del",
-    "della",
-    "des",
-    "les",
-    "the",
-    "and",
-    "called",
-    "workshop",
-    "master",
-    "follower",
-    "circle",
-}
-
-
-def mask(text, author):  # identical to zeroshot.py
-    parts = {q for q in re.split(r"[\s,()'.-]+", str(author)) if len(q) >= 3 and q.lower() not in PART}
-    for q in sorted(parts, key=len, reverse=True):
-        text = re.sub(rf"\b{re.escape(q)}\b", "the artist", text, flags=re.I)
-    return text
-
-
-sents = lambda t: [s for s in re.split(r'(?<=[.!?])\s+(?=[A-Z0-9"(])', t.strip()) if len(s) > 2] or [
-    t
-]  # as zeroshot.py
 tok = CLIPTokenizer.from_pretrained(a.tok or "openai/clip-vit-large-patch14")
 _t = tok("a portrait of an old man")["input_ids"]
 assert len(set(_t)) > 4 and tok.eos_token_id == 49407, f"broken tokenizer: {_t}"
 
 
-def tokens(
-    d, masked
-):  # -> ids [n_seg, 77], attention [n_seg, 77], owner [n_seg] (text index), position [n_seg]
-    T_ = [mask(t, au) if masked else t for t, au in zip(d.DESCRIPTION.astype(str), d.AUTHOR)]
-    seg = [[t] for t in T_] if a.text == "trunc" else [sents(t)[:MAXS] for t in T_]
-    b = tok(
-        [s for g in seg for s in g], padding="max_length", truncation=True, max_length=77, return_tensors="pt"
-    )
-    return (
-        b["input_ids"],
-        b["attention_mask"],
-        torch.tensor(np.repeat(np.arange(len(seg)), [len(g) for g in seg])),
-        torch.tensor([k for g in seg for k in range(len(g))]),
-    )
+def tokens(d, masked):  # text.tokenize with this run's tokenizer and --text mode
+    return tokenize(d, masked, tok, a.text == "trunc")
 
 
 TOK = {s: tokens(d, True) for s, d in D.items()}
@@ -419,24 +379,6 @@ def evaluate(split, tkey):
         v, E, owner = text_side(tkey, idx)
         S.append(score(v, E, owner, U, VV).cpu())
     return torch.cat(S)
-
-
-def ranks(S):
-    return (S >= S.diag()[:, None]).sum(1).numpy()  # ties count against the query (pessimistic)
-
-
-def metrics(r):
-    return {
-        "R@1": (r <= 1).mean() * 100,
-        "R@5": (r <= 5).mean() * 100,
-        "R@10": (r <= 10).mean() * 100,
-        "MedR": float(np.median(r)),
-    }
-
-
-def summary(S):
-    ti, it = metrics(ranks(S)), metrics(ranks(S.T))
-    return ti, it, sum(ti[k] + it[k] for k in ["R@1", "R@5", "R@10"])
 
 
 def targets(idx):  # metadata soft targets for batch idx (losses.soft_targets); identity when --eps 0

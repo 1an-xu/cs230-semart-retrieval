@@ -62,7 +62,9 @@ rare-artist subgroup = artists with fewer than 30 training works (676 test queri
 | `ours/cache_tiles.py` | Caches frozen CLIP features of 21 views per painting (global, 2 × 2, 4 × 4) from the original images. |
 | `ours/models.py` | Our trained modules: LoRA, sentence aggregator, tile Transformer, sentence–tile matching head. |
 | `ours/losses.py` | Losses: metadata soft targets, soft-target InfoNCE, standard symmetric InfoNCE. |
-| `ours/train_ours.py` | Data, training and evaluation for our model (modules from `models.py`, losses from `losses.py`). `--text sent` sentence aggregator, `--image tiles` tile Transformer, `--local` sentence–tile matching, `--eps` metadata soft targets; `--img_lora`, `--hard_key`, `--local_loss`, `--local_weighted` are the later variants. `--viz` and `--dump` export the qualitative statistics and the re-ranker's stage 1. |
+| `ours/text.py` | Artist-name masking, sentence splitting and CLIP tokenization. |
+| `ours/metrics.py` | Retrieval ranks and R@K / MedR, shared with `rerank.py`. |
+| `ours/train_ours.py` | Data, training and evaluation for our model (modules from `models.py`, losses from `losses.py`, text and metrics from `text.py` and `metrics.py`). `--text sent` sentence aggregator, `--image tiles` tile Transformer, `--local` sentence–tile matching, `--eps` metadata soft targets; `--img_lora`, `--hard_key`, `--local_loss`, `--local_weighted` are the later variants. `--viz` and `--dump` export the qualitative statistics and the re-ranker's stage 1. |
 | `ours/rerank.py` | Two-stage re-ranker: a cross-encoder over sentence and view tokens re-scores each query's top 20 candidates. |
 | `tools/param_count.py` | Parameter counts of our modules. |
 | `aws/run_*.sh` | The GPU queues behind each results table, in order: `run_ours`, `run_sweep`, `run_sweep2`, `run_seeds`, `run_lc`, `run_v2`, `run_v3`, `run_v4`, `run_rr`. |
