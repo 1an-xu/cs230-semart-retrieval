@@ -20,6 +20,8 @@
 #                   learns through its ~0.1 share of the mixed score.
 # --local_weighted the local score averages sentences with the aggregator's weights instead of uniformly, so context
 #                   sentences (biography, history) count less in sentence-tile matching.
+# --local_center   subtract each text's mean sentence-view score before the max over views, so one view cannot
+#                   be every sentence's best match (interference subtraction, as in token activation maps).
 # Loss: metadata soft-target contrastive loss (proposal Loss section); --eps 0 is symmetric InfoNCE.
 #   m_ij = sum_f alpha_f [f_i = f_j] over author, school, timeframe, type; q_ij ~ [i = j] + eps m_ij [i != j].
 # Eval as ft_retrieval.py: R@1/5/10 and MedR both directions over the split, pessimistic ties; epoch chosen on val rsum
@@ -80,6 +82,7 @@ p.add_argument(
 p.add_argument("--hard_chunk", type=int, default=4)
 p.add_argument("--local_loss", type=float, default=0.0)
 p.add_argument("--local_weighted", action="store_true")
+p.add_argument("--local_center", action="store_true")
 p.add_argument(
     "--viz",
     default="",
@@ -247,7 +250,9 @@ def score(v, E, owner, u, V):  # texts x images
     S = v @ u.T
     if not a.local:
         return S
-    Lc = mods["head"].local(E, owner, len(v), V, mods["agg"].last_w if a.local_weighted else None)
+    Lc = mods["head"].local(
+        E, owner, len(v), V, mods["agg"].last_w if a.local_weighted else None, center=a.local_center
+    )
     score.last_local = Lc
     w = torch.sigmoid(mods["head"].mix)
     return (1 - w) * S + w * Lc
@@ -273,6 +278,17 @@ if (
                 F.normalize(mods["head"].ps(E).float(), dim=-1),
                 F.normalize(mods["head"].pt(V).float(), dim=-1)[owner],
             ).cpu()
+            if (
+                a.local_center
+            ):  # the same centering as the score, so the statistics describe what the model uses
+                o = owner.cpu()
+                sim = (
+                    sim
+                    - (
+                        torch.zeros(len(q), 21).index_add_(0, o, sim)
+                        / torch.bincount(o, minlength=len(q))[:, None]
+                    )[o]
+                )
         for j, i in enumerate(q.tolist()):
             k = (owner == j).cpu()
             r = D["test"].iloc[i]

@@ -79,14 +79,23 @@ class Head(nn.Module):  # 393,729 parameters (393,730 with the temperature, as c
         s.mix = nn.Parameter(torch.tensor(-2.0))
 
     def local(
-        s, Es, owner, n, V, w=None
+        s, Es, owner, n, V, w=None, center=False
     ):  # Es [n_seg, 768] sentences, V [m, 21, 768] views -> [n texts, m images]; w: sentence weights
         a_ = F.normalize(s.ps(Es).float(), dim=-1)
         b_ = F.normalize(s.pt(V).float(), dim=-1)
-        best = torch.einsum("kd,mtd->kmt", a_, b_).amax(-1)  # [n_seg, m]
-        if w is not None:
-            return torch.zeros(n, best.shape[1], device=best.device).index_add_(0, owner, w[:, None] * best)
-        cnt = torch.zeros(n, device=best.device).index_add_(
+        sim = torch.einsum("kd,mtd->kmt", a_, b_)  # [n_seg, m, 21]
+        cnt = torch.zeros(n, device=sim.device).index_add_(
             0, owner, torch.ones_like(owner, dtype=torch.float)
         )
+        if (
+            center
+        ):  # subtract each text's common-mode view score (mean over its sentences): no view wins every sentence
+            common = (
+                torch.zeros(n, *sim.shape[1:], device=sim.device).index_add_(0, owner, sim)
+                / cnt[:, None, None]
+            )
+            sim = sim - common[owner]
+        best = sim.amax(-1)  # [n_seg, m]
+        if w is not None:
+            return torch.zeros(n, best.shape[1], device=best.device).index_add_(0, owner, w[:, None] * best)
         return torch.zeros(n, best.shape[1], device=best.device).index_add_(0, owner, best) / cnt[:, None]
