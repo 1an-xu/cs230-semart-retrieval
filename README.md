@@ -4,7 +4,17 @@ Text ↔ painting retrieval on SemArt ([arXiv 1810.09617](https://arxiv.org/abs/
 description, find the painting among the 1,069 test paintings, and the reverse. Every result is reported with artist
 names masked in the text (the main setting) and with raw text.
 
-This branch holds the baselines. Our own model is added on top of them in a separate pull request.
+`main` holds the baselines; this branch adds our model, the re-ranker, the analysis scripts and a summary of every
+run's results.
+
+| Test, names masked, 3 seeds | Text → image R@1 | R@10 | Image → text R@1 | R@10 |
+| --- | --- | --- | --- | --- |
+| B3: CLIP + LoRA, standard InfoNCE | 36.1 ± 0.6 | 72.7 ± 0.2 | 33.7 ± 0.6 | 72.7 ± 0.6 |
+| E4: ours (aggregator + tiles + matching, image tower frozen) | 42.8 ± 0.5 | 78.1 ± 0.1 | 39.0 ± 1.6 | 77.6 ± 0.2 |
+| E4 + image LoRA on the global view | 44.7 ± 0.8 | 79.6 ± 0.4 | 40.4 ± 0.4 | 77.7 ± 0.3 |
+| E4 + re-ranker | 43.7 ± 0.9 | – | 40.6 ± 0.8 | – |
+
+The re-ranker row uses stage-1 scores recomputed in the dump, which differ from E4's own rows by up to 0.3.
 
 ## Data
 
@@ -33,6 +43,28 @@ python code/ft_retrieval.py --data data/semart336 --out out/b3 --seed 0
 
 Protocol: R@1/5/10 and median rank in both directions over all 1,069 test items, ties counted against the query;
 rare-artist subgroup = artists with fewer than 30 training works (676 test queries).
+
+## Our model
+
+| Script | What it does |
+| --- | --- |
+| `code/cache_tiles.py` | Caches frozen CLIP features of 21 views per painting (global, 2 × 2, 4 × 4) from the original images. |
+| `code/train_ours.py` | Our model. `--text sent` sentence aggregator, `--image tiles` tile Transformer, `--local` sentence–tile matching, `--eps` metadata soft targets; `--img_lora`, `--hard_key`, `--local_loss`, `--local_weighted` are the later variants. `--viz` and `--dump` export the qualitative statistics and the re-ranker's stage 1. |
+| `code/rerank.py` | Two-stage re-ranker: a cross-encoder over sentence and view tokens re-scores each query's top 20 candidates. |
+| `code/param_count.py` | Parameter counts of our modules. |
+| `code/run_*.sh` | The GPU queues behind each results table, in order: `run_ours`, `run_sweep`, `run_sweep2`, `run_seeds`, `run_lc`, `run_v2`, `run_v3`, `run_v4`, `run_rr`. |
+| `analysis/bootstrap.py` | Paired bootstrap over test queries (E4 vs B3, 3 seeds each). |
+| `analysis/plot_examples.py` | Qualitative figure (`analysis/examples.png`). |
+
+```
+python code/cache_tiles.py --data data/SemArt --out out/feats
+python code/train_ours.py --data data/SemArt --feats out/feats --out out/ours/E4 --text sent --image tiles --local --seed 0
+python code/train_ours.py --data data/SemArt --feats out/feats --out out/rr/E4_s0 --text sent --image tiles --local --dump out/ours/E4/seed0/best.pt
+python code/rerank.py --stage1 out/rr/E4_s0/stage1.pt --out out/rr/E4_s0/rerank
+```
+
+`results/` mirrors `out/` with each run's `test.csv`, `history.json` and `args.json`; weights, cached features and
+score matrices are not included.
 
 ## AI use
 
