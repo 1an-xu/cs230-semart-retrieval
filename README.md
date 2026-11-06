@@ -4,7 +4,7 @@ Text ↔ painting retrieval on SemArt ([arXiv 1810.09617](https://arxiv.org/abs/
 description, find the painting among the 1,069 test paintings, and the reverse. Every result is reported with artist
 names masked in the text (the main setting) and with raw text.
 
-`main` holds the baselines; this branch adds our model, the re-ranker, the analysis scripts and a summary of every
+The repository holds the baselines (B1–B3), our model, the re-ranker, the analysis scripts and a summary of every
 run's results.
 
 | Test, names masked, 3 seeds | Text → image R@1 | R@10 | Image → text R@1 | R@10 |
