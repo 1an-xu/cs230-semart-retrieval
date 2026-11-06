@@ -16,6 +16,17 @@ run's results.
 
 The re-ranker row uses stage-1 scores recomputed in the dump, which differ from E4's own rows by up to 0.3.
 
+## Layout
+
+| Folder | Contents |
+| --- | --- |
+| `ours/` | Our model: modules, losses, training and evaluation, tile cache, re-ranker |
+| `baselines/` | B1–B3 and train-mean centring |
+| `tools/` | Image packing for the GPU machine, parameter counts |
+| `aws/` | GPU queue scripts; on the instance, copy `ours/`, `baselines/` and `aws/` into `~/sr` and run `nohup bash aws/run_<name>.sh > <name>.log 2>&1 &` |
+| `analysis/` | Paired bootstrap, qualitative figure |
+| `results/` | Each run's `test.csv`, `history.json` and `args.json` |
+
 ## Data
 
 SemArt is not in this repository. Download it and keep the layout below (CSV files are tab-separated, latin-1):
@@ -29,16 +40,16 @@ data/SemArt/Images/*.jpg
 
 | Script | Baseline | What it does |
 | --- | --- | --- |
-| `code/zeroshot.py` | B1, B2 | Frozen CLIP ViT-L/14. B1 truncates the description at 77 tokens; B2 encodes each sentence and averages. |
-| `code/centre_train.py` | B2 + centring | Subtracts the train-set mean image and text embedding before scoring (non-transductive). |
-| `code/pack_semart.py` | – | Resizes images (short side 336) for the GPU machine. |
-| `code/ft_retrieval.py` | B3 | CLIP + rank-16 LoRA on q/v of both towers, symmetric InfoNCE, one 224 px view; epoch chosen on val. `--frac` trains on a subset for the learning curve. |
+| `baselines/zeroshot.py` | B1, B2 | Frozen CLIP ViT-L/14. B1 truncates the description at 77 tokens; B2 encodes each sentence and averages. |
+| `baselines/centre_train.py` | B2 + centring | Subtracts the train-set mean image and text embedding before scoring (non-transductive). |
+| `tools/pack_semart.py` | – | Resizes images (short side 336) for the GPU machine. |
+| `baselines/ft_retrieval.py` | B3 | CLIP + rank-16 LoRA on q/v of both towers, symmetric InfoNCE, one 224 px view; epoch chosen on val. `--frac` trains on a subset for the learning curve. |
 
 ```
-python code/zeroshot.py data/SemArt out/zeroshot
-python code/centre_train.py data/SemArt out/zeroshot
-python code/pack_semart.py data/SemArt data/semart336
-python code/ft_retrieval.py --data data/semart336 --out out/b3 --seed 0
+python baselines/zeroshot.py data/SemArt out/zeroshot
+python baselines/centre_train.py data/SemArt out/zeroshot
+python tools/pack_semart.py data/SemArt data/semart336
+python baselines/ft_retrieval.py --data data/semart336 --out out/b3 --seed 0
 ```
 
 Protocol: R@1/5/10 and median rank in both directions over all 1,069 test items, ties counted against the query;
@@ -48,21 +59,21 @@ rare-artist subgroup = artists with fewer than 30 training works (676 test queri
 
 | Script | What it does |
 | --- | --- |
-| `code/cache_tiles.py` | Caches frozen CLIP features of 21 views per painting (global, 2 × 2, 4 × 4) from the original images. |
-| `code/models.py` | Our trained modules: LoRA, sentence aggregator, tile Transformer, sentence–tile matching head. |
-| `code/losses.py` | Losses: metadata soft targets, soft-target InfoNCE, standard symmetric InfoNCE. |
-| `code/train_ours.py` | Data, training and evaluation for our model (modules from `models.py`, losses from `losses.py`). `--text sent` sentence aggregator, `--image tiles` tile Transformer, `--local` sentence–tile matching, `--eps` metadata soft targets; `--img_lora`, `--hard_key`, `--local_loss`, `--local_weighted` are the later variants. `--viz` and `--dump` export the qualitative statistics and the re-ranker's stage 1. |
-| `code/rerank.py` | Two-stage re-ranker: a cross-encoder over sentence and view tokens re-scores each query's top 20 candidates. |
-| `code/param_count.py` | Parameter counts of our modules. |
-| `code/run_*.sh` | The GPU queues behind each results table, in order: `run_ours`, `run_sweep`, `run_sweep2`, `run_seeds`, `run_lc`, `run_v2`, `run_v3`, `run_v4`, `run_rr`. |
+| `ours/cache_tiles.py` | Caches frozen CLIP features of 21 views per painting (global, 2 × 2, 4 × 4) from the original images. |
+| `ours/models.py` | Our trained modules: LoRA, sentence aggregator, tile Transformer, sentence–tile matching head. |
+| `ours/losses.py` | Losses: metadata soft targets, soft-target InfoNCE, standard symmetric InfoNCE. |
+| `ours/train_ours.py` | Data, training and evaluation for our model (modules from `models.py`, losses from `losses.py`). `--text sent` sentence aggregator, `--image tiles` tile Transformer, `--local` sentence–tile matching, `--eps` metadata soft targets; `--img_lora`, `--hard_key`, `--local_loss`, `--local_weighted` are the later variants. `--viz` and `--dump` export the qualitative statistics and the re-ranker's stage 1. |
+| `ours/rerank.py` | Two-stage re-ranker: a cross-encoder over sentence and view tokens re-scores each query's top 20 candidates. |
+| `tools/param_count.py` | Parameter counts of our modules. |
+| `aws/run_*.sh` | The GPU queues behind each results table, in order: `run_ours`, `run_sweep`, `run_sweep2`, `run_seeds`, `run_lc`, `run_v2`, `run_v3`, `run_v4`, `run_rr`. |
 | `analysis/bootstrap.py` | Paired bootstrap over test queries (E4 vs B3, 3 seeds each). |
 | `analysis/plot_examples.py` | Qualitative figure (`analysis/examples.png`). |
 
 ```
-python code/cache_tiles.py --data data/SemArt --out out/feats
-python code/train_ours.py --data data/SemArt --feats out/feats --out out/ours/E4 --text sent --image tiles --local --seed 0
-python code/train_ours.py --data data/SemArt --feats out/feats --out out/rr/E4_s0 --text sent --image tiles --local --dump out/ours/E4/seed0/best.pt
-python code/rerank.py --stage1 out/rr/E4_s0/stage1.pt --out out/rr/E4_s0/rerank
+python ours/cache_tiles.py --data data/SemArt --out out/feats
+python ours/train_ours.py --data data/SemArt --feats out/feats --out out/ours/E4 --text sent --image tiles --local --seed 0
+python ours/train_ours.py --data data/SemArt --feats out/feats --out out/rr/E4_s0 --text sent --image tiles --local --dump out/ours/E4/seed0/best.pt
+python ours/rerank.py --stage1 out/rr/E4_s0/stage1.pt --out out/rr/E4_s0/rerank
 ```
 
 `results/` mirrors `out/` with each run's `test.csv`, `history.json` and `args.json`; weights, cached features and
