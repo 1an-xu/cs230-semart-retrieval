@@ -1,0 +1,15 @@
+{
+ "stage1": "out/rr/E4_s1/stage1.pt",
+ "out": "out/rr/E4_s1/rerank",
+ "data": "data/SemArt",
+ "K": 16,
+ "Ktest": 20,
+ "d": 256,
+ "layers": 2,
+ "epochs": 10,
+ "patience": 3,
+ "bs": 64,
+ "lr": 0.0002,
+ "drop": 0.1,
+ "seed": 0
+}
