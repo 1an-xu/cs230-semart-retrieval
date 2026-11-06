@@ -34,6 +34,10 @@ p.add_argument("--tok", default="", help="local CLIP tokenizer dir (vocab.json, 
 p.add_argument("--workers", type=int, default=4)
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
 p.add_argument(
+    "--eval_sent", default="", help="sentence-level test: best.pt of a run, or 'frozen' for B1; no training"
+)
+p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
+p.add_argument(
     "--frac",
     type=float,
     default=1.0,
@@ -177,6 +181,43 @@ def evaluate(I, Tx):
     ti, it = metrics(ranks(S)), metrics(ranks(S.T))
     return ti, it, sum(ti[k] + it[k] for k in ["R@1", "R@5", "R@10"])
 
+
+if (
+    a.eval_sent
+):  # each labelled test sentence is its own text -> image query; rank of its painting among the test set
+    if a.eval_sent != "frozen":
+        m.load_state_dict(torch.load(a.eval_sent), strict=False)
+    Q = json.load(open(a.sent_queries))
+    truth = torch.tensor([q["test_idx"] for q in Q])
+    # tokens from the start of the masked description to the end of the sentence: inside CLIP's first 77 or not
+    desc = {
+        i: mask(str(D["test"].DESCRIPTION.iloc[i]), D["test"].AUTHOR.iloc[i]) for i in set(truth.tolist())
+    }
+    end_tok = [len(tok(desc[q["test_idx"]][: q["char_start"]] + " " + q["text"])["input_ids"]) for q in Q]
+    I, _ = encode("test", "test")
+    b = tok([q["text"] for q in Q], padding="max_length", truncation=True, max_length=77, return_tensors="pt")
+    Tq = []
+    with torch.no_grad():
+        for i in range(0, len(Q), 256):
+            with torch.autocast(**amp):
+                Tq.append(
+                    txt_emb(
+                        b["input_ids"][i : i + 256].to(dev), b["attention_mask"][i : i + 256].to(dev)
+                    ).cpu()
+                )
+    S = torch.cat(Tq).float() @ I.float().T
+    rank = (S >= S[torch.arange(len(Q)), truth][:, None]).sum(1).tolist()
+    pd.DataFrame(
+        {
+            "test_idx": truth.tolist(),
+            "type": [q["type"] for q in Q],
+            "end_token": end_tok,
+            "rank_first": rank,
+            "rank_original": rank,
+        }
+    ).to_csv(f"{od}/sent_eval.csv", index=False)
+    print("wrote", f"{od}/sent_eval.csv")
+    raise SystemExit
 
 opt = torch.optim.AdamW(
     [

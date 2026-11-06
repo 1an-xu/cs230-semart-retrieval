@@ -95,11 +95,13 @@ p.add_argument(
     help="re-ranker: best.pt of a run; save its stage-1 features and candidate lists to <out>/stage1.pt, no training",
 )
 p.add_argument("--dump_k", type=int, default=64)
+p.add_argument("--eval_sent", default="", help="sentence-level test: best.pt of a run; no training")
+p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
 a = p.parse_args()
 assert not a.local or (a.text == "sent" and a.image == "tiles"), "--local needs --text sent --image tiles"
 od = f"{a.out}/seed{a.seed}"
 os.makedirs(od, exist_ok=True)
-if not (a.viz or a.dump):
+if not (a.viz or a.dump or a.eval_sent):
     json.dump(vars(a), open(f"{od}/args.json", "w"), indent=1)
 dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 amp = dict(device_type="cuda", dtype=torch.bfloat16, enabled=dev == "cuda")
@@ -369,6 +371,82 @@ if (
         print(split, {k: tuple(x.shape) for k, x in r.items()}, flush=True)
     torch.save(out, f"{a.out}/stage1.pt")
     print("wrote", f"{a.out}/stage1.pt")
+    raise SystemExit
+
+
+if (
+    a.eval_sent
+):  # each labelled test sentence is its own text -> image query; rank of its painting among the test set
+    st = torch.load(a.eval_sent, map_location="cpu")
+    mods.load_state_dict(st["mods"], strict=False)
+    mods.eval()
+    Q = json.load(open(a.sent_queries))
+    truth = torch.tensor([q["test_idx"] for q in Q])
+    # tokens from the start of the masked description to the end of the sentence: inside CLIP's first 77 or not
+    desc = {
+        i: mask(str(D["test"].DESCRIPTION.iloc[i]), D["test"].AUTHOR.iloc[i]) for i in set(truth.tolist())
+    }
+    end_tok = [len(tok(desc[q["test_idx"]][: q["char_start"]] + " " + q["text"])["input_ids"]) for q in Q]
+    n = len(D["test"])
+    with torch.no_grad():
+        G = (
+            torch.cat(
+                [
+                    glob(px)
+                    for px, _ in DataLoader(Pix("test", eval_tf), batch_size=128, num_workers=a.workers)
+                ]
+            )
+            if a.img_lora
+            else None
+        )
+        U, VV = [], []
+        for i in range(0, n, 256):
+            u, V = image_side(X["test"][i : i + 256], g=None if G is None else G[i : i + 256])
+            U.append(u)
+            VV.append(V)
+        U, VV = torch.cat(U), torch.cat(VV)
+        out = {}
+        for mode in [
+            "first",
+            "original",
+        ]:  # aggregator position: as a lone first sentence, or its place in the text
+            R = []
+            for i in range(0, len(Q), 128):
+                qs = Q[i : i + 128]
+                b = tok(
+                    [q["text"] for q in qs],
+                    padding="max_length",
+                    truncation=True,
+                    max_length=77,
+                    return_tensors="pt",
+                )
+                L = int(
+                    b["attention_mask"].sum(1).max()
+                )  # pad = eos in CLIP, so cutting padding keeps pooling right
+                ids, am = b["input_ids"][:, :L].to(dev), b["attention_mask"][:, :L].to(dev)
+                owner = torch.arange(len(qs), device=dev)
+                pos = (
+                    torch.zeros(len(qs), dtype=torch.long, device=dev)
+                    if mode == "first"
+                    else torch.tensor([min(q["sent_idx"], MAXS - 1) for q in qs], device=dev)
+                )
+                with torch.autocast(**amp):
+                    E = nrm(tproj(txt(input_ids=ids, attention_mask=am).pooler_output))
+                v = E if a.text == "trunc" else mods["agg"](E, owner, pos, len(qs))
+                S = score(nrm(v), E, owner, U, VV).float().cpu()
+                t = truth[i : i + 128]
+                R.append((S >= S[torch.arange(len(t)), t][:, None]).sum(1))
+            out[mode] = torch.cat(R).tolist()
+    pd.DataFrame(
+        {
+            "test_idx": truth.tolist(),
+            "type": [q["type"] for q in Q],
+            "end_token": end_tok,
+            "rank_first": out["first"],
+            "rank_original": out["original"],
+        }
+    ).to_csv(f"{od}/sent_eval.csv", index=False)
+    print("wrote", f"{od}/sent_eval.csv")
     raise SystemExit
 
 
