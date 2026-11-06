@@ -49,7 +49,8 @@ rare-artist subgroup = artists with fewer than 30 training works (676 test queri
 | Script | What it does |
 | --- | --- |
 | `code/cache_tiles.py` | Caches frozen CLIP features of 21 views per painting (global, 2 × 2, 4 × 4) from the original images. |
-| `code/train_ours.py` | Our model. `--text sent` sentence aggregator, `--image tiles` tile Transformer, `--local` sentence–tile matching, `--eps` metadata soft targets; `--img_lora`, `--hard_key`, `--local_loss`, `--local_weighted` are the later variants. `--viz` and `--dump` export the qualitative statistics and the re-ranker's stage 1. |
+| `code/models.py` | Our trained modules: LoRA, sentence aggregator, tile Transformer, sentence–tile matching head. |
+| `code/train_ours.py` | Data, training and evaluation for our model (modules imported from `models.py`). `--text sent` sentence aggregator, `--image tiles` tile Transformer, `--local` sentence–tile matching, `--eps` metadata soft targets; `--img_lora`, `--hard_key`, `--local_loss`, `--local_weighted` are the later variants. `--viz` and `--dump` export the qualitative statistics and the re-ranker's stage 1. |
 | `code/rerank.py` | Two-stage re-ranker: a cross-encoder over sentence and view tokens re-scores each query's top 20 candidates. |
 | `code/param_count.py` | Parameter counts of our modules. |
 | `code/run_*.sh` | The GPU queues behind each results table, in order: `run_ours`, `run_sweep`, `run_sweep2`, `run_seeds`, `run_lc`, `run_v2`, `run_v3`, `run_v4`, `run_rr`. |

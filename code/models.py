@@ -1,0 +1,92 @@
+# Trained modules of our SemArt retrieval model (train_ours.py; flags and design are described in its header).
+# LoRA wraps a frozen Linear (text tower; also the image tower with --img_lora). Aggregator pools sentence embeddings
+# into one text embedding (--text sent). TileTransformer refines the 21 cached views (--image tiles). Head scores
+# sentence-tile late interaction (--local). Zero-initialised output layers make each start from frozen CLIP.
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+MAXS = 16  # sentences per description kept by the aggregator
+
+
+class LoRA(nn.Module):
+    def __init__(s, base, r):
+        super().__init__()
+        s.base = base
+        s.A = nn.Parameter(torch.randn(r, base.in_features) / math.sqrt(base.in_features))
+        s.B = nn.Parameter(torch.zeros(base.out_features, r))
+
+    def forward(s, x):
+        return s.base(x) + x @ s.A.t() @ s.B.t()
+
+
+class Aggregator(nn.Module):  # 800,001 parameters
+    def __init__(s, e=768):
+        super().__init__()
+        s.pos = nn.Parameter(torch.zeros(MAXS, e))
+        s.score = nn.Sequential(nn.Linear(e, 256), nn.GELU(), nn.Linear(256, 1))
+        s.lin = nn.Linear(e, e)
+        for l in (s.score[2], s.lin):
+            nn.init.zeros_(l.weight)
+            nn.init.zeros_(l.bias)
+
+    def forward(s, E, owner, pos, n):  # E [n_seg, 768] normalised sentence embeddings -> [n, 768]
+        h = E + s.pos[pos]
+        sc = s.score(h).squeeze(-1).float()
+        w = torch.exp(
+            sc
+            - torch.zeros(n, device=sc.device).index_reduce_(0, owner, sc, "amax", include_self=False)[owner]
+        )
+        w = w / torch.zeros(n, device=w.device).index_add_(0, owner, w)[owner]
+        s.last_w = w  # per-sentence weight, sums to 1 per text
+        g = torch.zeros(n, h.shape[1], device=h.device).index_add_(0, owner, w[:, None] * h.float())
+        return g + s.lin(g)
+
+
+class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024
+    def __init__(s, d, ffn, e=768):
+        super().__init__()
+        s.inp, s.out = nn.Linear(e, d), nn.Linear(d, e)
+        nn.init.zeros_(s.out.weight)
+        nn.init.zeros_(s.out.bias)
+        s.pos, s.scale, s.cls = (
+            nn.Parameter(torch.randn(21, d) * 0.02),
+            nn.Parameter(torch.randn(3, d) * 0.02),
+            nn.Parameter(torch.randn(1, 1, d) * 0.02),
+        )
+        s.enc = nn.TransformerEncoder(
+            nn.TransformerEncoderLayer(d, 8, ffn, 0.1, "gelu", batch_first=True, norm_first=True),
+            2,
+            enable_nested_tensor=False,
+        )
+        s.register_buffer("sid", torch.tensor([0] + [1] * 4 + [2] * 16), persistent=False)
+
+    def forward(s, x, drop=0.0):  # x [B, 21, 768] normalised views -> painting [B, 768], views [B, 21, 768]
+        z = torch.cat([s.cls.expand(len(x), -1, -1), s.inp(x) + s.pos + s.scale[s.sid]], 1)
+        pad = torch.zeros(len(x), 22, dtype=torch.bool, device=x.device)
+        if drop > 0:
+            pad[:, 2:] = torch.rand(len(x), 20, device=x.device) < drop  # never the [CLS] or the global view
+        o = s.out(s.enc(z, src_key_padding_mask=pad))
+        return x[:, 0] + o[:, 0], x + o[:, 1:]
+
+
+class Head(nn.Module):  # 393,729 parameters (393,730 with the temperature, as counted in the report)
+    def __init__(s, e=768):
+        super().__init__()
+        s.ps, s.pt = nn.Linear(e, 256), nn.Linear(e, 256)
+        s.mix = nn.Parameter(torch.tensor(-2.0))
+
+    def local(
+        s, Es, owner, n, V, w=None
+    ):  # Es [n_seg, 768] sentences, V [m, 21, 768] views -> [n texts, m images]; w: sentence weights
+        a_ = F.normalize(s.ps(Es).float(), dim=-1)
+        b_ = F.normalize(s.pt(V).float(), dim=-1)
+        best = torch.einsum("kd,mtd->kmt", a_, b_).amax(-1)  # [n_seg, m]
+        if w is not None:
+            return torch.zeros(n, best.shape[1], device=best.device).index_add_(0, owner, w[:, None] * best)
+        cnt = torch.zeros(n, device=best.device).index_add_(
+            0, owner, torch.ones_like(owner, dtype=torch.float)
+        )
+        return torch.zeros(n, best.shape[1], device=best.device).index_add_(0, owner, best) / cnt[:, None]
