@@ -132,10 +132,13 @@ class TilePool(nn.Module):  # 803,841 parameters at 21 views: the tile-side abla
 
 
 class Head(nn.Module):  # 393,729 parameters (393,730 with the temperature, as counted in the report)
-    def __init__(s, e=768):
+    def __init__(s, e=768, n_views=0):
         super().__init__()
         s.ps, s.pt = nn.Linear(e, 256), nn.Linear(e, 256)
         s.mix = nn.Parameter(torch.tensor(-2.0))
+        # --view_bias: one learned score offset per view slot (global, 2x2, 4x4 or boxes), zero-initialised, added
+        # before the max over views so training can favour or penalise a scale (e.g. 4x4 tiles that win by chance)
+        s.vb = nn.Parameter(torch.zeros(n_views)) if n_views else None
 
     def local(
         s, Es, owner, n, V, w=None, center=False
@@ -154,6 +157,8 @@ class Head(nn.Module):  # 393,729 parameters (393,730 with the temperature, as c
                 / cnt[:, None, None]
             )
             sim = sim - common[owner]
+        if s.vb is not None:
+            sim = sim + s.vb
         best = sim.amax(-1)  # [n_seg, m]
         if w is not None:
             return torch.zeros(n, best.shape[1], device=best.device).index_add_(0, owner, w[:, None] * best)

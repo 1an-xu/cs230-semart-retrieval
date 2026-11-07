@@ -20,6 +20,8 @@
 #                   learns through its ~0.1 share of the mixed score.
 # --local_weighted the local score averages sentences with the aggregator's weights instead of uniformly, so context
 #                   sentences (biography, history) count less in sentence-tile matching.
+# --view_bias      matching head: a learned score offset per view slot (21 grid views), zero-initialised, added
+#                   to every sentence-view cosine before the max over views.
 # --local_center   subtract each text's mean sentence-view score before the max over views, so one view cannot
 #                   be every sentence's best match (interference subtraction, as in token activation maps).
 # --split v2       sentence splitter that restores missing spaces after full stops and keeps abbreviations whole
@@ -108,6 +110,9 @@ p.add_argument(
 )
 p.add_argument("--hard_chunk", type=int, default=4)
 p.add_argument("--local_loss", type=float, default=0.0)
+p.add_argument(
+    "--view_bias", action="store_true", help="matching head: learned per-view offset before the max"
+)
 p.add_argument("--local_weighted", action="store_true")
 p.add_argument("--local_center", action="store_true")
 p.add_argument("--coarse", action="store_true", help="grid views: global + 2x2 only (no 4x4)")
@@ -251,7 +256,7 @@ if a.image == "tiles":
         else TileTransformer(a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid)
     )
 if a.local:
-    mods["head"] = Head()
+    mods["head"] = Head(n_views=X["train"].shape[1] if a.view_bias else 0)
 if a.img_lora:
     vm = CLIPVisionModelWithProjection.from_pretrained("openai/clip-vit-large-patch14")
     for q in vm.parameters():
@@ -668,6 +673,8 @@ for ep in range(1, a.epochs + 1):
     }
     if a.local:
         h["mix"] = torch.sigmoid(mods["head"].mix).item()
+        if mods["head"].vb is not None:
+            h["view_bias"] = [round(b, 4) for b in mods["head"].vb.tolist()]
     hist.append(h)
     json.dump(hist, open(f"{od}/history.json", "w"), indent=1)
     print(
