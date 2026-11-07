@@ -24,6 +24,20 @@ for k in ["--semart", "--runs", "--topics", "--queries", "--out"]:
     p.add_argument(k, required=True)
 p.add_argument("--sent_e4", default="")
 p.add_argument("--sent_b3", default="")
+p.add_argument(
+    "--e4_run", default="", help="E4 run dir with test_scores_<text>.pt (default <runs>/ours/E4/seed0)"
+)
+p.add_argument("--b3_run", default="", help="B3 run dir with test_emb_<text>.pt (default <runs>/b3/seed0)")
+p.add_argument(
+    "--text", choices=["masked", "raw"], default="masked", help="test text the scores were computed on"
+)
+p.add_argument(
+    "--add_title", action="store_true", help="runs trained and tested with the title as first sentence"
+)
+p.add_argument("--viz", default=None, help="E4 viz.json (aggregator weights, best views); 'none' to skip")
+p.add_argument(
+    "--tokjson", default="", help="CLIP tokenizer.json: mark the 77-token cut without --sent_* files"
+)
 p.add_argument("--thumb", type=int, default=640, help="long side of thumbnails, px")
 p.add_argument("--det", default="", help="run dir of E4-det (test_scores_masked.pt) to compare against E4")
 p.add_argument("--det_viz", default="", help="viz.json of E4-det: each sentence's best view, grid or box")
@@ -37,13 +51,22 @@ os.makedirs(f"{a.out}/img", exist_ok=True)
 rd = lambda s: pd.read_csv(f"{a.semart}/semart_{s}.csv", sep="\t", encoding="latin1")
 D, tr = rd("test"), rd("train")
 rare = (D.AUTHOR.map(tr.AUTHOR.value_counts()).fillna(0) < 30).to_numpy()
-S_e4 = torch.load(f"{a.runs}/ours/E4/seed0/test_scores_masked.pt").float()  # texts x images
+S_e4 = torch.load(
+    f"{a.e4_run or a.runs + '/ours/E4/seed0'}/test_scores_{a.text}.pt"
+).float()  # texts x images
 S_det = torch.load(f"{a.det}/test_scores_masked.pt").float() if a.det else None
 viz_det = {r["test_idx"]: r for r in json.load(open(a.det_viz))} if a.det_viz else {}
 boxes = json.load(open(a.det_regions)) if a.det_regions else {}
-e = torch.load(f"{a.runs}/b3/seed0/test_emb_masked.pt")
+e = torch.load(f"{a.b3_run or a.runs + '/b3/seed0'}/test_emb_{a.text}.pt")
 S_b3 = e["T"].float() @ e["I"].float().T
-viz = {r["test_idx"]: r for r in json.load(open(f"{a.runs}/viz/seed0/viz.json"))}
+vpath = a.viz if a.viz is not None else f"{a.runs}/viz/seed0/viz.json"
+viz = {} if vpath == "none" else {r["test_idx"]: r for r in json.load(open(vpath))}
+mk = (lambda t, au: mask(t, au)) if a.text == "masked" else (lambda t, au: t)
+TOK = None
+if a.tokjson:
+    from tokenizers import Tokenizer
+
+    TOK = Tokenizer.from_file(a.tokjson)
 topics = {x["img"]: x for x in json.load(open(a.topics))["annotations"]}
 Q = json.load(open(a.queries))
 sent_rank = {}  # (test_idx, sentence index in our split) -> {"e4": rank, "b3": rank}
@@ -59,8 +82,16 @@ for key, path in [("e4", a.sent_e4), ("b3", a.sent_b3)]:
 
 
 def within77(
-    i, n
-):  # per sentence: True / False from the tokenizer counts, unlabelled sentences inferred by order
+    i, n, ss=None
+):  # per sentence: True / False from the tokenizer counts, unlabelled ones inferred by order
+    if (
+        TOK is not None and ss is not None
+    ):  # count directly: start token + each sentence's tokens, end token at 77
+        out, used = [], 1
+        for s in ss:
+            used += len(TOK.encode(s, add_special_tokens=False).ids)
+            out.append(used + 1 <= 77)
+        return out
     known = {k: in77[(i, k)] for k in range(n) if (i, k) in in77}
     out = []
     for k in range(n):
@@ -93,14 +124,15 @@ for i, r in D.iterrows():
         im = im.convert("RGB")
         im.thumbnail((a.thumb, a.thumb))
         im.save(dst, "JPEG", quality=82)
-    desc = mask(str(r.DESCRIPTION), r.AUTHOR)
+    desc = (str(r.TITLE).strip().rstrip(".") + ". " if a.add_title else "") + str(r.DESCRIPTION)
+    desc = mk(desc, r.AUTHOR)
     v = viz.get(i)
     ss = v["sentences"] if v else sents(desc)[:16]
     lab = []
     if r.IMAGE_FILE in topics:
         t = topics[r.IMAGE_FILE]
-        lab = [(k, mask(s, r.AUTHOR)) for k in ["content", "form", "context"] for s in t[k]]
-    out_s, w77 = [], within77(i, len(ss))
+        lab = [(k, mk(s, r.AUTHOR)) for k in ["content", "form", "context"] for s in t[k]]
+    out_s, w77 = [], within77(i, len(ss), ss)
     for k, s in enumerate(ss):
         best = max(lab, key=lambda x: difflib.SequenceMatcher(None, s, x[1]).ratio(), default=None)
         typ = best[0] if best and difflib.SequenceMatcher(None, s, best[1]).ratio() >= 0.8 else ""
@@ -140,8 +172,10 @@ for i, r in D.iterrows():
         }
     )
 setup = (
-    "SemArt test, 1,069 paintings, artist names masked. E4 = ours (aggregator + tiles + matching, seed 0); "
-    "B3 = CLIP + LoRA, standard loss (seed 0)"
+    "SemArt test, 1,069 paintings, "
+    + ("artist names kept" if a.text == "raw" else "artist names masked")
+    + (", title added as the first sentence (train and test)" if a.add_title else "")
+    + ". E4 = ours (aggregator + tiles + matching, seed 0); B3 = CLIP + LoRA, standard loss (seed 0)"
     + ("; E4-det = E4 with detected boxes in place of the 4x4 grid (seed 0)" if S_det is not None else "")
     + ". Ranks among all 1,069 test items; ties count against the query."
 )
