@@ -24,6 +24,8 @@
 #                   be every sentence's best match (interference subtraction, as in token activation maps).
 # --split v2       sentence splitter that restores missing spaces after full stops and keeps abbreviations whole
 # --agg_layers k   k Transformer layers across the sentences of a description before the aggregator scores them
+# --tile_arch pool attention pooling over the views (as the aggregator over sentences) instead of the Transformer;
+#                   views are not contextualised, the pooled vector is added to the global view.
 # --coarse         grid views limited to the global view + 2x2 (the 4x4 tiles are dropped)
 # --regions dir    global + 2x2 + up to 10 detected boxes per painting (ours/detect_regions.py, cache_regions.py);
 #                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
@@ -48,7 +50,7 @@ from PIL import Image
 from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms as T
 
-from models import MAXS, LoRA, Aggregator, TileTransformer, Head
+from models import MAXS, LoRA, Aggregator, TileTransformer, TilePool, Head
 from losses import soft_targets, soft_target_infonce, infonce
 from text import mask, sents, sents_v2, tokenize
 from metrics import ranks, metrics, summary
@@ -92,6 +94,9 @@ p.add_argument("--coarse", action="store_true", help="grid views: global + 2x2 o
 p.add_argument("--split", choices=["v1", "v2"], default="v1", help="sentence splitter (ours/text.py)")
 p.add_argument(
     "--agg_layers", type=int, default=0, help="Transformer layers across sentences in the aggregator"
+)
+p.add_argument(
+    "--tile_arch", choices=["transformer", "pool"], default="transformer", help="--image tiles module"
 )
 p.add_argument(
     "--regions", default="", help="dir with regions_<split>.pt (ours/cache_regions.py): global + 2x2 + boxes"
@@ -196,7 +201,11 @@ mods = nn.ModuleDict({"txt": txt, "tproj": tproj})
 if a.text == "sent":
     mods["agg"] = Aggregator(layers=a.agg_layers)
 if a.image == "tiles":
-    mods["tiles"] = TileTransformer(a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid)
+    mods["tiles"] = (
+        TilePool(n_views=X["train"].shape[1])
+        if a.tile_arch == "pool"
+        else TileTransformer(a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid)
+    )
 if a.local:
     mods["head"] = Head()
 if a.img_lora:

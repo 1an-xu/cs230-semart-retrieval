@@ -104,6 +104,33 @@ class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024 (21
         return x[:, 0] + o[:, 0], x + o[:, 1:]
 
 
+class TilePool(nn.Module):  # 803,841 parameters at 21 views: the tile-side ablation of TileTransformer
+    # Attention pooling over the views, as the sentence aggregator does over sentences: each view (plus position and
+    # scale embeddings) is scored by an MLP, softmax-weighted, and the pooled vector is added to the global view
+    # through a zero-initialised Linear, so training starts from frozen CLIP as with TileTransformer. The views are
+    # returned unchanged: unlike the Transformer, no view sees any other. Same call signature as TileTransformer.
+    def __init__(s, e=768, n_views=21):
+        super().__init__()
+        s.pos = nn.Parameter(torch.zeros(n_views, e))
+        s.score = nn.Sequential(nn.Linear(e, 256), nn.GELU(), nn.Linear(256, 1))
+        s.lin = nn.Linear(e, e)
+        for l in (s.score[2], s.lin):
+            nn.init.zeros_(l.weight)
+            nn.init.zeros_(l.bias)
+
+    def forward(s, x, drop=0.0, valid=None, boxes=None):  # x [B, n_views, 768] -> painting [B, 768], views
+        h = x + s.pos[: x.shape[1]]
+        sc = s.score(h).squeeze(-1).float()
+        off = torch.zeros_like(sc, dtype=torch.bool)
+        if valid is not None:
+            off |= ~valid
+        if drop > 0:  # never the global view
+            off[:, 1:] |= torch.rand(len(x), x.shape[1] - 1, device=x.device) < drop
+        w = torch.softmax(sc.masked_fill(off, float("-inf")), 1)
+        g = (w[..., None] * h.float()).sum(1)
+        return x[:, 0] + s.lin(g.to(s.lin.weight.dtype)), x
+
+
 class Head(nn.Module):  # 393,729 parameters (393,730 with the temperature, as counted in the report)
     def __init__(s, e=768):
         super().__init__()
