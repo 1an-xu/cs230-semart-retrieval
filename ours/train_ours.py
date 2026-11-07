@@ -41,6 +41,9 @@
 #   m_ij = sum_f alpha_f [f_i = f_j] over author, school, timeframe, type; q_ij ~ [i = j] + eps m_ij [i != j].
 # Eval as ft_retrieval.py: R@1/5/10 and MedR both directions over the split, pessimistic ties; epoch chosen on val rsum
 # (masked text); test once with the best epoch, masked and raw text, overall and rare-artist queries (< 30 train works).
+# --fold k         cross-fitting for rerank.py: fixed folds of the training set (--nfolds, seed 12345); training drops
+#                   fold k, and --dump with --fold k mines candidates for fold k only, among fold k's paintings, so
+#                   the re-ranker trains on mistakes of a stage-1 model that never saw those pairs (merge_stage1.py).
 # Usage: train_ours.py --data <SemArt csv dir> --feats <cache_tiles out> --out <dir> [--text sent --image tiles --local
 #        --eps 0.1 --frac 0.5 --seed 0 --limit N]
 import argparse
@@ -141,6 +144,13 @@ p.add_argument(
     default="",
     help="re-ranker: best.pt of a run; save its stage-1 features and candidate lists to <out>/stage1.pt, no training",
 )
+p.add_argument(
+    "--fold",
+    type=int,
+    default=-1,
+    help="cross-fitting: train without fold k of the training set; with --dump, dump fold k only",
+)
+p.add_argument("--nfolds", type=int, default=2)
 p.add_argument("--dump_k", type=int, default=64)
 p.add_argument("--eval_sent", default="", help="sentence-level test: best.pt of a run; no training")
 p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
@@ -180,6 +190,17 @@ if a.frac < 1:
     keep = np.sort(
         np.random.RandomState(a.seed).permutation(len(D["train"]))[: round(a.frac * len(D["train"]))]
     )
+    D["train"], X["train"] = D["train"].iloc[keep].reset_index(drop=True), X["train"][keep]
+    if VM is not None:
+        VM["train"], BX["train"] = VM["train"][keep], BX["train"][keep]
+FOLD_IDX = None
+if (
+    a.fold >= 0
+):  # fixed folds (seed 12345, independent of --seed): training drops fold k, --dump keeps only fold k
+    assert a.frac == 1 and 0 <= a.fold < a.nfolds
+    fid = np.random.RandomState(12345).permutation(len(D["train"])) % a.nfolds
+    keep = np.flatnonzero(fid == a.fold) if a.dump else np.flatnonzero(fid != a.fold)
+    FOLD_IDX = torch.from_numpy(keep)
     D["train"], X["train"] = D["train"].iloc[keep].reset_index(drop=True), X["train"][keep]
     if VM is not None:
         VM["train"], BX["train"] = VM["train"][keep], BX["train"][keep]
@@ -423,14 +444,17 @@ if (
     raise SystemExit
 if (
     a.dump
-):  # stage 1 for rerank.py, masked text: per split sentence embeddings (padded to MAXS), text and painting vectors, views
+):  # stage 1 for rerank.py (test text: raw with --keep_names, else masked): per split sentence embeddings (padded to MAXS), text and painting vectors, views
     # after the tile Transformer, and the stage-1 scores (val/test: full matrix; train: top dump_k per text and per image,
     # with their scores, plus each true pair's score)
     st = torch.load(a.dump, map_location="cpu")
     mods.load_state_dict(st["mods"], strict=False)
     mods.eval()
     out = {"scale": st["logit_scale"].exp().clamp(max=a.max_scale).item()}
-    for split in ["train", "val", "test"]:
+    for split in (
+        ["train"] if a.fold >= 0 else ["train", "val", "test"]
+    ):  # a fold model only mines its held-out fold
+        tkey = "test_raw" if (split == "test" and a.keep_names) else split  # the protocol's test text
         n = len(D[split])
         K = min(a.dump_k, n)
         U, VV, T, M, Tv, rows, rv, dg = (
@@ -452,8 +476,8 @@ if (
             U, VV = torch.cat(U), torch.cat(VV)
             for i in range(0, n, 32):
                 idx = torch.arange(i, min(n, i + 32))
-                v, E, owner = text_side(split, idx)
-                pos = segs(split, idx)[3]
+                v, E, owner = text_side(tkey, idx)
+                pos = segs(tkey, idx)[3]
                 S = score(v, E, owner, U, VV)
                 T[idx[owner.cpu()], pos] = E.half().cpu()
                 M[idx[owner.cpu()], pos] = True
@@ -477,6 +501,8 @@ if (
                 "top_i2t_s": cv.cpu(),
                 "diag": torch.cat(dg),
             }
+            if FOLD_IDX is not None:
+                r["idx"] = FOLD_IDX  # row of each dumped text/painting in the full training set
         else:
             r["S"] = torch.cat(rows)
         out[split] = r
