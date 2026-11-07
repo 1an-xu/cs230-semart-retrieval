@@ -2,7 +2,8 @@
 # Twenty-sixth AWS queue: the module ablation on the description + title protocol (raw text, --add_title), seed 0:
 # E0 (truncated, global view), E1 (aggregator, global), E3 (truncated, tiles), E4 without the matching head.
 # A watcher stops run_finish.sh's shutdown as soon as that queue is done (checked every 5 s, inside its 120 s sleep).
-# Worker 1 starts now as a third run on the GPU; worker 2 once run_finish.sh is done. Powers off when both finish.
+# Never more than two runs on the GPU: worker 1 starts when B3_raw_title seed 2 is done, worker 2 once run_finish.sh is
+# done. Powers off when both finish.
 # Usage (inside ~/sr): nohup bash aws/run_ablt.sh > ablt.log 2>&1 &
 set -u; source /opt/pytorch/bin/activate; cd ~/sr
 ( until grep -q "FINISH QUEUE DONE" finish.log; do sleep 5; done
@@ -16,7 +17,7 @@ job() { case $1 in
   [ -f out/ours/${1}_raw_title/seed0/DONE ] || python ours/train_ours.py $B $a --out out/ours/${1}_raw_title; }
 worker() { for j in $JOBS; do mkdir /tmp/abq/$j 2>/dev/null || continue
   echo "=== worker $1: $j start $(date)"; job $j > ablt_$j.log 2>&1 && echo "=== $j done $(date)" || echo "=== $j FAILED"; done; }
-worker 1 & P1=$!
+( until grep -qE "b3t:2 (done|FAILED)|FINISH QUEUE DONE" finish.log; do sleep 10; done; worker 1 ) & P1=$!
 wait $W
 worker 2 & P2=$!
 wait $P1 $P2
