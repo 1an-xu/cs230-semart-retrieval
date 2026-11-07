@@ -22,6 +22,8 @@
 #                   sentences (biography, history) count less in sentence-tile matching.
 # --local_center   subtract each text's mean sentence-view score before the max over views, so one view cannot
 #                   be every sentence's best match (interference subtraction, as in token activation maps).
+# --split v2       sentence splitter that restores missing spaces after full stops and keeps abbreviations whole
+# --agg_layers k   k Transformer layers across the sentences of a description before the aggregator scores them
 # --coarse         grid views limited to the global view + 2x2 (the 4x4 tiles are dropped)
 # --regions dir    global + 2x2 + up to 10 detected boxes per painting (ours/detect_regions.py, cache_regions.py);
 #                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
@@ -48,7 +50,7 @@ from torchvision import transforms as T
 
 from models import MAXS, LoRA, Aggregator, TileTransformer, Head
 from losses import soft_targets, soft_target_infonce, infonce
-from text import mask, sents, tokenize
+from text import mask, sents, sents_v2, tokenize
 from metrics import ranks, metrics, summary
 
 p = argparse.ArgumentParser()
@@ -87,6 +89,10 @@ p.add_argument("--local_loss", type=float, default=0.0)
 p.add_argument("--local_weighted", action="store_true")
 p.add_argument("--local_center", action="store_true")
 p.add_argument("--coarse", action="store_true", help="grid views: global + 2x2 only (no 4x4)")
+p.add_argument("--split", choices=["v1", "v2"], default="v1", help="sentence splitter (ours/text.py)")
+p.add_argument(
+    "--agg_layers", type=int, default=0, help="Transformer layers across sentences in the aggregator"
+)
 p.add_argument(
     "--regions", default="", help="dir with regions_<split>.pt (ours/cache_regions.py): global + 2x2 + boxes"
 )
@@ -143,7 +149,7 @@ assert len(set(_t)) > 4 and tok.eos_token_id == 49407, f"broken tokenizer: {_t}"
 
 
 def tokens(d, masked):  # text.tokenize with this run's tokenizer and --text mode
-    return tokenize(d, masked, tok, a.text == "trunc")
+    return tokenize(d, masked, tok, a.text == "trunc", sents_v2 if a.split == "v2" else sents)
 
 
 TOK = {s: tokens(d, True) for s, d in D.items()}
@@ -188,7 +194,7 @@ for L in txt.encoder.layers:
 tm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 mods = nn.ModuleDict({"txt": txt, "tproj": tproj})
 if a.text == "sent":
-    mods["agg"] = Aggregator()
+    mods["agg"] = Aggregator(layers=a.agg_layers)
 if a.image == "tiles":
     mods["tiles"] = TileTransformer(a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid)
 if a.local:
@@ -329,7 +335,9 @@ if (
                     "file": r.IMAGE_FILE,
                     "author": r.AUTHOR,
                     "title": r.TITLE,
-                    "sentences": sents(mask(str(r.DESCRIPTION), r.AUTHOR))[:MAXS],
+                    "sentences": (sents_v2 if a.split == "v2" else sents)(mask(str(r.DESCRIPTION), r.AUTHOR))[
+                        :MAXS
+                    ],
                     "weight": torch.softmax(sc[k], 0).tolist(),
                     "view_cos": sim[k].tolist(),
                     "self_score": self_s[j].item(),

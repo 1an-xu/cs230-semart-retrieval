@@ -37,13 +37,32 @@ sents = lambda t: [s for s in re.split(r'(?<=[.!?])\s+(?=[A-Z0-9"(])', t.strip()
     t
 ]  # as zeroshot.py
 
+# v2 splitter: also splits where SemArt lost the space after a full stop ("carpet.Standing"), and does not split
+# after common abbreviations ("St.", "c.", "No.", "Fig.") or single initials ("J."), which v1 cuts into fragments.
+ABBR = re.compile(
+    r"(\b(St|Sts|Ss|SS|c|ca|Mr|Mrs|Dr|No|no|nos|vol|fig|Fig|figs|cat|Cat|inv|Inv|pl|p|pp|ed|eds|Jr|Sr|ff|cf|ibid|op|ill)|\b[A-Z])\.$"
+)
+
+
+def sents_v2(t):
+    t = re.sub(r"(?<=[a-z0-9]{2}[.!?])(?=[A-Z][a-z])", " ", t.strip())  # restore the missing space
+    out = []
+    for piece in re.split(r'(?<=[.!?])\s+(?=[A-Z0-9"(])', t):
+        if out and ABBR.search(out[-1]):  # the previous cut was after an abbreviation: undo it
+            out[-1] = out[-1] + " " + piece
+        else:
+            out.append(piece)
+    return [x for x in out if len(x) > 2] or [t]
+
 
 def tokenize(
-    d, masked, tok, trunc
+    d, masked, tok, trunc, split=None
 ):  # SemArt rows -> ids [n_seg, 77], attention [n_seg, 77], owner [n_seg] (row), position [n_seg]
     # trunc: one segment per description, cut at 77 tokens; else one segment per sentence, first MAXS sentences
+    # split: sentence splitter (default sents, the v1 rule shared with zeroshot.py)
+    split = split or sents
     T_ = [mask(t, au) if masked else t for t, au in zip(d.DESCRIPTION.astype(str), d.AUTHOR)]
-    seg = [[t] for t in T_] if trunc else [sents(t)[:MAXS] for t in T_]
+    seg = [[t] for t in T_] if trunc else [split(t)[:MAXS] for t in T_]
     b = tok(
         [s for g in seg for s in g], padding="max_length", truncation=True, max_length=77, return_tensors="pt"
     )

@@ -22,8 +22,11 @@ class LoRA(nn.Module):
         return s.base(x) + x @ s.A.t() @ s.B.t()
 
 
-class Aggregator(nn.Module):  # 800,001 parameters
-    def __init__(s, e=768):
+class Aggregator(nn.Module):  # 800,001 parameters (layers 0)
+    # layers > 0: before scoring, the sentences of a description attend to each other through a small pre-LN
+    # Transformer (d, 8 heads, FFN 4d), added back through a zero-initialised projection, so training still starts
+    # from the plain sentence mean.
+    def __init__(s, e=768, layers=0, d=256):
         super().__init__()
         s.pos = nn.Parameter(torch.zeros(MAXS, e))
         s.score = nn.Sequential(nn.Linear(e, 256), nn.GELU(), nn.Linear(256, 1))
@@ -31,9 +34,24 @@ class Aggregator(nn.Module):  # 800,001 parameters
         for l in (s.score[2], s.lin):
             nn.init.zeros_(l.weight)
             nn.init.zeros_(l.bias)
+        if layers:
+            s.cin, s.cout = nn.Linear(e, d), nn.Linear(d, e)
+            nn.init.zeros_(s.cout.weight)
+            nn.init.zeros_(s.cout.bias)
+            s.ctx = nn.TransformerEncoder(
+                nn.TransformerEncoderLayer(d, 8, 4 * d, 0.1, "gelu", batch_first=True, norm_first=True),
+                layers,
+                enable_nested_tensor=False,
+            )
 
     def forward(s, E, owner, pos, n):  # E [n_seg, 768] normalised sentence embeddings -> [n, 768]
         h = E + s.pos[pos]
+        if hasattr(s, "ctx"):  # sentences of one description exchange context
+            P = torch.zeros(n, MAXS, h.shape[1], device=h.device, dtype=h.dtype)
+            P[owner, pos] = h
+            pad = torch.ones(n, MAXS, dtype=torch.bool, device=h.device)
+            pad[owner, pos] = False
+            h = h + s.cout(s.ctx(s.cin(P), src_key_padding_mask=pad))[owner, pos]
         sc = s.score(h).squeeze(-1).float()
         w = torch.exp(
             sc
