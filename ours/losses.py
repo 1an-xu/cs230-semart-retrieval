@@ -24,3 +24,20 @@ def soft_target_infonce(lg, Q):  # logits [B, B] (images x texts), targets [B, B
 def infonce(lg):  # logits [B, B] with the true pairs on the diagonal -> symmetric InfoNCE
     y = torch.arange(len(lg), device=lg.device)
     return (F.cross_entropy(lg, y) + F.cross_entropy(lg.T, y)) / 2
+
+
+def hn_infonce(
+    lg, beta
+):  # logits [B, B], diagonal = true pairs -> symmetric HN-NCE (Radenovic et al., CVPR 2023)
+    # Each negative's term in the softmax denominator is reweighted by w_ij = (B-1) softmax_{k != i}(beta * lg_ik)_j
+    # (weights detached), so negatives the model already scores high count more; beta = 0 gives plain InfoNCE.
+    def one(L):
+        B = len(L)
+        off = ~torch.eye(B, dtype=torch.bool, device=L.device)
+        logw = torch.log_softmax((beta * L.detach()).masked_fill(~off, float("-inf")), 1) + torch.log(
+            torch.tensor(B - 1.0, device=L.device)
+        )
+        den = torch.where(off, L + logw, L)  # positive keeps weight 1
+        return (torch.logsumexp(den, 1) - L.diag()).mean()
+
+    return (one(lg) + one(lg.T)) / 2

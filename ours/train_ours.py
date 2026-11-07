@@ -55,7 +55,7 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms as T
 
 from models import MAXS, LoRA, Aggregator, TileTransformer, TilePool, Head
-from losses import soft_targets, soft_target_infonce, infonce
+from losses import soft_targets, soft_target_infonce, infonce, hn_infonce
 from text import mask, sents, sents_v2, tokenize, phrases, MAXP
 from metrics import ranks, metrics, summary
 
@@ -82,6 +82,12 @@ p.add_argument(
     type=float,
     default=100.0,
     help="upper clamp on exp(logit_scale); at 100 the scale never trains (float32 exp(log 100) > 100)",
+)
+p.add_argument(
+    "--hn_beta",
+    type=float,
+    default=0.0,
+    help="HN-NCE hard-negative weighting of the main loss (0 = InfoNCE); needs --eps 0",
 )
 p.add_argument("--lr_new", type=float, default=2e-4, help="our modules")
 p.add_argument("--clip", type=float, default=1.0, help="gradient norm clip")
@@ -130,6 +136,7 @@ p.add_argument("--dump_k", type=int, default=64)
 p.add_argument("--eval_sent", default="", help="sentence-level test: best.pt of a run; no training")
 p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
 a = p.parse_args()
+assert not (a.hn_beta > 0 and a.eps > 0), "--hn_beta replaces the soft-target loss; use --eps 0"
 assert not a.phrases or (
     a.local and not (a.local_weighted or a.dump or a.eval_sent)
 ), "--phrases: with --local only"
@@ -637,7 +644,7 @@ for ep in range(1, a.epochs + 1):
         same += same_key_share(idx)
         lg = logit_scale.exp().clamp(max=a.max_scale) * score(v, E, owner, u, V).T  # images x texts
         Q = targets(idx)
-        loss = soft_target_infonce(lg, Q)
+        loss = hn_infonce(lg, a.hn_beta) if a.hn_beta > 0 else soft_target_infonce(lg, Q)
         if a.local_loss > 0:  # auxiliary loss on the local (sentence-tile) score alone
             loss = loss + a.local_loss * infonce(logit_scale.exp().clamp(max=a.max_scale) * score.last_local)
         opt.zero_grad(set_to_none=True)
