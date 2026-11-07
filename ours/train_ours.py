@@ -134,6 +134,7 @@ p.add_argument(
     default="",
     help="qualitative: best.pt of an E4 run; dump sentence weights and sentence-view cosines for --viz_q, no training",
 )
+p.add_argument("--viz_text", choices=["masked", "raw"], default="masked", help="--viz: test text to explain")
 p.add_argument("--viz_q", default="", help="comma-separated test indices")
 p.add_argument(
     "--dump",
@@ -375,8 +376,9 @@ if (
     for q in torch.tensor(list(qs)).split(64):
         with torch.no_grad():
             u, V = image_side(**views("test", q))
-            v, E, owner = text_side("test", q)
-            pos = segs("test", q)[3].to(dev)
+            tk = "test_raw" if a.viz_text == "raw" else "test"
+            v, E, owner = text_side(tk, q)
+            pos = segs(tk, q)[3].to(dev)
             sc = (  # aggregator weights are per sentence; with --phrases the phrases are reported unweighted
                 torch.zeros(len(E))
                 if a.phrases
@@ -409,7 +411,7 @@ if (
                     "author": r.AUTHOR,
                     "title": r.TITLE,
                     "sentences": (lambda t: phr_fn(t)[:MAXP] if a.phrases else split_fn(t)[:MAXS])(
-                        mask(str(r.DESCRIPTION), r.AUTHOR)
+                        str(r.DESCRIPTION) if a.viz_text == "raw" else mask(str(r.DESCRIPTION), r.AUTHOR)
                     ),
                     "weight": torch.softmax(sc[k], 0).tolist(),
                     "view_cos": sim[k].tolist(),

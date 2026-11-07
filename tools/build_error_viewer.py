@@ -39,6 +39,9 @@ p.add_argument("--viz", default=None, help="E4 viz.json (aggregator weights, bes
 p.add_argument(
     "--tokjson", default="", help="CLIP tokenizer.json: mark the 77-token cut without --sent_* files"
 )
+p.add_argument(
+    "--mix", type=float, default=None, help="E4 local-score weight sigmoid(beta), shown in the header"
+)
 p.add_argument("--thumb", type=int, default=640, help="long side of thumbnails, px")
 p.add_argument("--det", default="", help="run dir of E4-det (test_scores_masked.pt) to compare against E4")
 p.add_argument("--det_viz", default="", help="viz.json of E4-det: each sentence's best view, grid or box")
@@ -143,6 +146,9 @@ for i, r in D.iterrows():
                 "type": typ,
                 "w": round(v["weight"][k] * len(ss), 2) if v else None,  # 1 = uniform weight
                 "view": int(np.argmax(v["view_cos"][k])) if v else None,
+                "cos": (
+                    round(float(np.max(v["view_cos"][k])), 3) if v else None
+                ),  # matching-head cosine, best view
                 # E4-det views: 0 whole, 1-4 2x2, 5+ detected box (view - 5); missing boxes repeat the whole view
                 "view_det": (
                     int(np.argmax(viz_det[i]["view_cos"][k]))
@@ -178,6 +184,12 @@ setup = (
     + (", title added as the first sentence (train and test)" if a.add_title else "")
     + ". E4 = ours (aggregator + tiles + matching, seed 0); B3 = CLIP + LoRA, standard loss (seed 0)"
     + ("; E4-det = E4 with detected boxes in place of the 4x4 grid (seed 0)" if S_det is not None else "")
+    + (
+        f". Final E4 score = {1 - a.mix:.3f} x global + {a.mix:.3f} x sentence-tile score (mean over sentences of each"
+        " sentence's best-view cosine)"
+        if a.mix is not None
+        else ""
+    )
     + ". Ranks among all 1,069 test items; ties count against the query."
 )
 with open(f"{a.out}/data.js", "w") as f:

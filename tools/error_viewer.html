@@ -206,7 +206,7 @@ function renderItem() {
   x.sents.forEach((s, k) => {
     const w = s.w == null ? null : Math.min(s.w / 3, 1);
     h += `<div class="sent" data-view="${s.view ?? ''}" data-vdet="${s.view_det ?? ''}"><div><div class="ty ${s.type || 'none'}">${esc(s.type || 'no label')}</div></div>
-      <div class="nums">w ${s.w ?? '—'}${w == null ? '' : `<div class="wbar"><i style="width:${(100 * w).toFixed(0)}%"></i></div>`}${esc(viewName(s.view))}${s.view_det != null ? `<br><span style="color:var(--det)">det: ${esc(detName(x, s.view_det))}</span>` : ''}${s.r_e4 ? `<br>alone: <span class="${rcls(s.r_e4)}">#${s.r_e4}</span>${s.r_b3 ? ` / <span class="${rcls(s.r_b3)}">#${s.r_b3}</span>` : ''}` : ''}</div>
+      <div class="nums">w ${s.w ?? '—'}${w == null ? '' : `<div class="wbar"><i style="width:${(100 * w).toFixed(0)}%"></i></div>`}${esc(viewName(s.view))}${s.cos != null ? ` <span class="cosv">cos ${s.cos.toFixed(2)}</span>` : ''}${s.view_det != null ? `<br><span style="color:var(--det)">det: ${esc(detName(x, s.view_det))}</span>` : ''}${s.r_e4 ? `<br>alone: <span class="${rcls(s.r_e4)}">#${s.r_e4}</span>${s.r_b3 ? ` / <span class="${rcls(s.r_b3)}">#${s.r_b3}</span>` : ''}` : ''}</div>
       <div>${esc(s.t)}</div></div>`;
   });
   if (dir === 't2i') {
