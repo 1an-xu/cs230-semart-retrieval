@@ -6,7 +6,7 @@
 set -u; source /opt/pytorch/bin/activate; cd ~/sr
 until grep -q "vb queue stopped" title.log 2>/dev/null; do sleep 10; done
 C="--data data/SemArt --feats out/feats --tok clip_tok --text sent --image tiles --local"
-nrun() { pgrep -f "python (ours/train_ours.py|baselines/ft_retrieval.py)" | wc -l; }
+nrun() { pgrep -af "python (ours/train_ours.py|baselines/ft_retrieval.py)" | cut -d" " -f2- | sort -u | wc -l; }  # runs, not DataLoader workers
 job() { local m=${1%:*} s=${1#*:}
   if [ $m = b3 ]; then [ -f out/b3_raw_title/seed$s/DONE ] || python baselines/ft_retrieval.py --data data/semart336 --out out/b3_raw_title --seed $s --tok clip_tok --keep_names --add_title
   else [ -f out/ours/E4_raw_title/seed$s/DONE ] || python ours/train_ours.py $C --keep_names --add_title --out out/ours/E4_raw_title --seed $s; fi; }
