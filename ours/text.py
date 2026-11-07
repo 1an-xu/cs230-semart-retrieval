@@ -55,14 +55,37 @@ def sents_v2(t):
     return [x for x in out if len(x) > 2] or [t]
 
 
+# Phrase splitter for sentence-tile matching: cuts a sentence at ; and :, before a comma that introduces a new clause
+# or attribute (", and", ", with", ...), and before clause words (while, which, ...) or attribute words (with, holding, wearing, ...);
+# pieces under MINW words are merged into their neighbour so no fragment like "the" is left on its own.
+CUT = re.compile(
+    r"\s*[;:]\s+"
+    r"|,\s+(?=(?:and|but|while|whereas|which|who|whom|whose|where|with|holding|wearing|in|on|at|behind|beside|before|below|above)\b)"
+    r"|\s+(?=(?:while|whereas|which|who|whom|whose|where|with|holding|wearing)\s)"
+)
+MINW, MAXP = 4, 24
+
+
+def phrases(sentence):
+    out = []
+    for piece in (x.strip(" ,") for x in CUT.split(sentence)):
+        if not piece:
+            continue
+        if out and (len(piece.split()) < MINW or len(out[-1].split()) < MINW):
+            out[-1] = out[-1] + " " + piece
+        else:
+            out.append(piece)
+    return out or [sentence]
+
+
 def tokenize(
-    d, masked, tok, trunc, split=None
+    d, masked, tok, trunc, split=None, cap=MAXS
 ):  # SemArt rows -> ids [n_seg, 77], attention [n_seg, 77], owner [n_seg] (row), position [n_seg]
     # trunc: one segment per description, cut at 77 tokens; else one segment per sentence, first MAXS sentences
-    # split: sentence splitter (default sents, the v1 rule shared with zeroshot.py)
+    # split: sentence splitter (default sents, the v1 rule shared with zeroshot.py); cap: segments kept per text
     split = split or sents
     T_ = [mask(t, au) if masked else t for t, au in zip(d.DESCRIPTION.astype(str), d.AUTHOR)]
-    seg = [[t] for t in T_] if trunc else [split(t)[:MAXS] for t in T_]
+    seg = [[t] for t in T_] if trunc else [split(t)[:cap] for t in T_]
     b = tok(
         [s for g in seg for s in g], padding="max_length", truncation=True, max_length=77, return_tensors="pt"
     )

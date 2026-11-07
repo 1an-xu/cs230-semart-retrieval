@@ -28,6 +28,8 @@
 #                   views are not contextualised, the pooled vector is added to the global view.
 # --keep_names     train and select epochs on raw text (artist names kept, as in prior SemArt work); test still
 #                   reports both masked and raw text.
+# --phrases        the local head matches phrases (sentences cut at clause and attribute words, text.phrases)
+#                   to views; the aggregator still pools whole sentences for the global score.
 # --coarse         grid views limited to the global view + 2x2 (the 4x4 tiles are dropped)
 # --regions dir    global + 2x2 + up to 10 detected boxes per painting (ours/detect_regions.py, cache_regions.py);
 #                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
@@ -54,7 +56,7 @@ from torchvision import transforms as T
 
 from models import MAXS, LoRA, Aggregator, TileTransformer, TilePool, Head
 from losses import soft_targets, soft_target_infonce, infonce
-from text import mask, sents, sents_v2, tokenize
+from text import mask, sents, sents_v2, tokenize, phrases, MAXP
 from metrics import ranks, metrics, summary
 
 p = argparse.ArgumentParser()
@@ -83,6 +85,9 @@ p.add_argument("--seed", type=int, default=0)
 p.add_argument("--tok", default="")
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
 p.add_argument("--keep_names", action="store_true", help="train/val on raw text (names kept)")
+p.add_argument(
+    "--phrases", action="store_true", help="sentence-tile matching on phrases (text.phrases), not sentences"
+)
 p.add_argument("--img_lora", action="store_true")
 p.add_argument("--images", default="data/semart336/Images", help="image dir for --img_lora")
 p.add_argument("--workers", type=int, default=4)
@@ -119,6 +124,9 @@ p.add_argument("--dump_k", type=int, default=64)
 p.add_argument("--eval_sent", default="", help="sentence-level test: best.pt of a run; no training")
 p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
 a = p.parse_args()
+assert not a.phrases or (
+    a.local and not (a.local_weighted or a.dump or a.eval_sent)
+), "--phrases: with --local only"
 assert not a.local or (a.text == "sent" and a.image == "tiles"), "--local needs --text sent --image tiles"
 od = f"{a.out}/seed{a.seed}"
 os.makedirs(od, exist_ok=True)
@@ -173,9 +181,29 @@ start = {
 }
 
 
-def segs(key, idx):  # segments of texts idx (in that order), owner renumbered 0..len(idx)-1
-    ids, am, own, pos = TOK[key]
-    st = start[key]
+split_fn = sents_v2 if a.split == "v2" else sents
+phr_fn = lambda t: [
+    x for sn in split_fn(t)[:MAXS] for x in phrases(sn)
+]  # phrases of the sentences the model reads
+if a.phrases:  # phrase segments for the local head, same texts and masking as TOK
+    TOKP = {
+        s: tokenize(D[s.replace("_raw", "")], m, tok, False, phr_fn, MAXP)
+        for s, m in [(s, s == "test" or not a.keep_names) for s in D] + [("test_raw", False)]
+    }
+    startP = {
+        s: torch.cat(
+            [
+                torch.zeros(1, dtype=torch.long),
+                torch.bincount(t[2], minlength=len(D[s.replace("_raw", "")])).cumsum(0),
+            ]
+        )
+        for s, t in TOKP.items()
+    }
+
+
+def segs(key, idx, T=None, S=None):  # segments of texts idx (in that order), owner renumbered 0..len(idx)-1
+    ids, am, own, pos = (T or TOK)[key]
+    st = (S or start)[key]
     sel = torch.cat([torch.arange(st[i], st[i + 1]) for i in idx.tolist()])
     owner = torch.repeat_interleave(torch.arange(len(idx)), st[idx + 1] - st[idx])
     L = int(am[sel].sum(1).max())
@@ -242,6 +270,11 @@ def text_side(key, idx):  # -> text embedding [n, 768], sentence embeddings, own
     with torch.autocast(**amp):
         E = nrm(tproj(txt(input_ids=ids.to(dev), attention_mask=am.to(dev)).pooler_output))
     v = E if a.text == "trunc" else mods["agg"](E, owner, pos, len(idx))
+    if a.phrases:  # the local head gets phrase embeddings instead of sentence embeddings
+        pids, pam, powner, _ = segs(key, idx, TOKP, startP)
+        with torch.autocast(**amp):
+            Ep = nrm(tproj(txt(input_ids=pids.to(dev), attention_mask=pam.to(dev)).pooler_output))
+        return nrm(v), Ep, powner.to(dev)
     return nrm(v), E, owner
 
 
@@ -320,7 +353,11 @@ if (
             u, V = image_side(**views("test", q))
             v, E, owner = text_side("test", q)
             pos = segs("test", q)[3].to(dev)
-            sc = mods["agg"].score(E + mods["agg"].pos[pos]).squeeze(-1).float().cpu()
+            sc = (  # aggregator weights are per sentence; with --phrases the phrases are reported unweighted
+                torch.zeros(len(E))
+                if a.phrases
+                else mods["agg"].score(E + mods["agg"].pos[pos]).squeeze(-1).float().cpu()
+            )
             self_s = score(v, E, owner, u, V).diag().cpu()
             sim = torch.einsum(
                 "kd,ktd->kt",
@@ -347,9 +384,9 @@ if (
                     "file": r.IMAGE_FILE,
                     "author": r.AUTHOR,
                     "title": r.TITLE,
-                    "sentences": (sents_v2 if a.split == "v2" else sents)(mask(str(r.DESCRIPTION), r.AUTHOR))[
-                        :MAXS
-                    ],
+                    "sentences": (lambda t: phr_fn(t)[:MAXP] if a.phrases else split_fn(t)[:MAXS])(
+                        mask(str(r.DESCRIPTION), r.AUTHOR)
+                    ),
                     "weight": torch.softmax(sc[k], 0).tolist(),
                     "view_cos": sim[k].tolist(),
                     "self_score": self_s[j].item(),
