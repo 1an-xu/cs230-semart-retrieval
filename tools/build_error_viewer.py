@@ -25,6 +25,11 @@ for k in ["--semart", "--runs", "--topics", "--queries", "--out"]:
 p.add_argument("--sent_e4", default="")
 p.add_argument("--sent_b3", default="")
 p.add_argument("--thumb", type=int, default=640, help="long side of thumbnails, px")
+p.add_argument("--det", default="", help="run dir of E4-det (test_scores_masked.pt) to compare against E4")
+p.add_argument("--det_viz", default="", help="viz.json of E4-det: each sentence's best view, grid or box")
+p.add_argument(
+    "--det_regions", default="", help="regions_test.json: the detected boxes drawn on each painting"
+)
 a = p.parse_args()
 torch.set_num_threads(1)
 os.makedirs(f"{a.out}/img", exist_ok=True)
@@ -33,6 +38,9 @@ rd = lambda s: pd.read_csv(f"{a.semart}/semart_{s}.csv", sep="\t", encoding="lat
 D, tr = rd("test"), rd("train")
 rare = (D.AUTHOR.map(tr.AUTHOR.value_counts()).fillna(0) < 30).to_numpy()
 S_e4 = torch.load(f"{a.runs}/ours/E4/seed0/test_scores_masked.pt").float()  # texts x images
+S_det = torch.load(f"{a.det}/test_scores_masked.pt").float() if a.det else None
+viz_det = {r["test_idx"]: r for r in json.load(open(a.det_viz))} if a.det_viz else {}
+boxes = json.load(open(a.det_regions)) if a.det_regions else {}
 e = torch.load(f"{a.runs}/b3/seed0/test_emb_masked.pt")
 S_b3 = e["T"].float() @ e["I"].float().T
 viz = {r["test_idx"]: r for r in json.load(open(f"{a.runs}/viz/seed0/viz.json"))}
@@ -72,8 +80,9 @@ def ranks_top(S, k):  # rank of the true item per row (ties count against it) an
     return r.tolist(), S.topk(k, dim=1).indices.tolist()
 
 
-t2i = {m: ranks_top(S, 5) for m, S in [("e4", S_e4), ("b3", S_b3)]}
-i2t = {m: ranks_top(S.T, 3) for m, S in [("e4", S_e4), ("b3", S_b3)]}
+models = [("e4", S_e4), ("b3", S_b3)] + ([("det", S_det)] if S_det is not None else [])
+t2i = {m: ranks_top(S, 5) for m, S in models}
+i2t = {m: ranks_top(S.T, 3) for m, S in models}
 
 items = []
 for i, r in D.iterrows():
@@ -101,6 +110,12 @@ for i, r in D.iterrows():
                 "type": typ,
                 "w": round(v["weight"][k] * len(ss), 2) if v else None,  # 1 = uniform weight
                 "view": int(np.argmax(v["view_cos"][k])) if v else None,
+                # E4-det views: 0 whole, 1-4 2x2, 5+ detected box (view - 5); missing boxes repeat the whole view
+                "view_det": (
+                    int(np.argmax(viz_det[i]["view_cos"][k]))
+                    if i in viz_det and k < len(viz_det[i]["view_cos"])
+                    else None
+                ),
                 "in77": w77[k],
                 **{f"r_{m}": x for m, x in sent_rank.get((i, k), {}).items()},
             }
@@ -119,13 +134,16 @@ for i, r in D.iterrows():
             "desc": desc,
             "sents": out_s,
             "extra": sents(desc)[len(ss) :],  # sentences past E4's 16-sentence limit
+            "boxes": [[round(x, 4) for x in b[:4]] + [b[5]] for b in boxes.get(r.IMAGE_FILE, [])],
             "t2i": {m: t2i[m][0][i] for m in t2i} | {f"{m}_top": t2i[m][1][i] for m in t2i},
             "i2t": {m: i2t[m][0][i] for m in i2t} | {f"{m}_top": i2t[m][1][i] for m in i2t},
         }
     )
 setup = (
     "SemArt test, 1,069 paintings, artist names masked. E4 = ours (aggregator + tiles + matching, seed 0); "
-    "B3 = CLIP + LoRA, standard loss (seed 0). Ranks among all 1,069 test items; ties count against the query."
+    "B3 = CLIP + LoRA, standard loss (seed 0)"
+    + ("; E4-det = E4 with detected boxes in place of the 4x4 grid (seed 0)" if S_det is not None else "")
+    + ". Ranks among all 1,069 test items; ties count against the query."
 )
 with open(f"{a.out}/data.js", "w") as f:
     f.write("const D = " + json.dumps({"setup": setup, "items": items}, ensure_ascii=False) + ";\n")

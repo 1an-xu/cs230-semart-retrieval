@@ -8,19 +8,19 @@
 :root {
   --bg: #f7f6f3; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e3e1dc;
   --ok: #1f8a4c; --ok-bg: #e6f4ec; --bad: #c0392b; --bad-bg: #fbeae8; --accent: #3d5a98; --chip: #efede8;
-  --warn: #9a6a00; --warn-bg: #fff3d6; --content: #2a78d6; --form: #1baf7a; --context: #eb6834;
+  --warn: #9a6a00; --warn-bg: #fff3d6; --content: #2a78d6; --form: #1baf7a; --context: #eb6834; --det: #e8590c;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #141416; --panel: #1d1d20; --ink: #ececee; --muted: #9a9aa2; --line: #2e2e33;
     --ok: #4cc782; --ok-bg: #16301f; --bad: #ef6b5d; --bad-bg: #3a1c19; --accent: #8fa8e6; --chip: #2a2a2f;
-    --warn: #e6b450; --warn-bg: #3a2f14; --content: #3987e5; --form: #199e70; --context: #d95926;
+    --warn: #e6b450; --warn-bg: #3a2f14; --content: #3987e5; --form: #199e70; --context: #d95926; --det: #ff922b;
   }
 }
 :root[data-theme="dark"] {
   --bg: #141416; --panel: #1d1d20; --ink: #ececee; --muted: #9a9aa2; --line: #2e2e33;
   --ok: #4cc782; --ok-bg: #16301f; --bad: #ef6b5d; --bad-bg: #3a1c19; --accent: #8fa8e6; --chip: #2a2a2f;
-  --warn: #e6b450; --warn-bg: #3a2f14; --content: #3987e5; --form: #199e70; --context: #d95926;
+  --warn: #e6b450; --warn-bg: #3a2f14; --content: #3987e5; --form: #199e70; --context: #d95926; --det: #ff922b;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
@@ -49,6 +49,10 @@ main { overflow-y: auto; padding: 16px 20px 48px; min-width: 0; }
 .fig { position: relative; line-height: 0; }
 .fig img { width: 100%; border-radius: 6px; cursor: zoom-in; }
 .box { position: absolute; border: 3px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); pointer-events: none; display: none; }
+.box2 { position: absolute; border: 3px dashed var(--det); border-radius: 4px; pointer-events: none; display: none; }
+.dbox { position: absolute; border: 1.5px solid var(--det); border-radius: 3px; pointer-events: none; }
+.dbox span { position: absolute; top: 0; left: 0; background: var(--det); color: #fff; font-size: 10.5px; line-height: 1.3; padding: 0 3px; white-space: nowrap; }
+.legend i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin: 0 4px 0 8px; }
 h2 { margin: 0 0 4px; font-size: 21px; }
 h3 { margin: 22px 0 8px; font-size: 15px; }
 .meta { color: var(--muted); }
@@ -94,7 +98,7 @@ h3 { margin: 22px 0 8px; font-size: 15px; }
 <body>
 <header>
   <h1>SemArt Retrieval Errors</h1><span class="setup" id="setup"></span>
-  <span class="hint">j/k or ↑/↓: next · hover a sentence: its best-matching view</span>
+  <span class="hint legend">j/k or ↑/↓: next · hover a sentence:<i style="border-top:3px solid var(--accent)"></i>E4 tile<i style="border-top:3px dashed var(--det)"></i>E4-det view</span>
   <span class="hint" id="tagsum"></span><button id="export">Export tags (CSV)</button>
 </header>
 <div class="layout">
@@ -108,12 +112,15 @@ h3 { margin: 22px 0 8px; font-size: 15px; }
         <option value="e4only">E4 fails, B3 succeeds</option>
         <option value="b3only">B3 fails, E4 succeeds</option>
         <option value="both">Both fail</option>
+        <option value="detfix">E4 fails, E4-det succeeds</option>
+        <option value="detbreak">E4 succeeds, E4-det fails</option>
         <option value="all">All test paintings</option>
       </select>
       <select id="ptype"><option value="">All painting types</option></select>
       <select id="sort"><option value="worst">Sort: E4 rank, worst first</option><option value="gap">Sort: E4 rank − B3 rank</option><option value="idx">Sort: test order</option></select>
       <label><input type="checkbox" id="rare"> Rare artists only (&lt; 30 training works)</label>
       <label><input type="checkbox" id="untagged"> Untagged only</label>
+      <label><input type="checkbox" id="showdet"> Show detected boxes on the painting</label>
       <div class="hint" id="count"></div>
     </div>
     <div class="list" id="list"></div>
@@ -147,6 +154,9 @@ function filtered() {
     if (cs === 'e4only' && !(e > 1 && b === 1)) return false;
     if (cs === 'b3only' && !(b > 1 && e === 1)) return false;
     if (cs === 'both' && !(e > 1 && b > 1)) return false;
+    const dt = x[dir].det;
+    if (cs === 'detfix' && !(dt !== undefined && e > 1 && dt === 1)) return false;
+    if (cs === 'detbreak' && !(dt !== undefined && e === 1 && dt > 1)) return false;
     if ($('#rare').checked && !x.rare) return false;
     if ($('#untagged').checked && tagsOf(x.file).tags.length) return false;
     if (pt && x.type !== pt) return false;
@@ -176,9 +186,9 @@ function renderItem() {
   cur = Math.min(cur, shown.length - 1);
   const {x, i} = shown[cur], dir = $('#dir').value, t = tagsOf(x.file);
   const rk = (d, m) => `<span class="chip ${x[d][m] === 1 ? 'ok' : x[d][m] <= 10 ? 'warn' : 'bad'}">${m.toUpperCase()} ${d === 't2i' ? 'text→image' : 'image→text'}: #${x[d][m]}</span>`;
-  let h = `<div class="top"><div class="fig" id="fig"><img src="img/${esc(x.file)}" data-cap="${esc(x.title + ' — ' + x.author)}" alt="${esc(x.title)}"><div class="box" id="box"></div></div><div>
+  let h = `<div class="top"><div class="fig" id="fig"><img src="img/${esc(x.file)}" data-cap="${esc(x.title + ' — ' + x.author)}" alt="${esc(x.title)}"><div class="box" id="box"></div><div class="box2" id="box2"></div>${$('#showdet').checked ? x.boxes.map(b => `<div class="dbox" style="left:${100 * b[0]}%;top:${100 * b[1]}%;width:${100 * (b[2] - b[0])}%;height:${100 * (b[3] - b[1])}%"><span>${esc(b[4])}</span></div>`).join('') : ''}</div><div>
     <h2>${esc(x.title)}</h2><div class="meta">${esc(x.author)} · ${esc(x.type)} · ${esc(x.school)} · ${esc(x.timeframe)} · ${esc(x.technique)}</div>
-    <div class="chips">${rk('t2i', 'e4')}${rk('t2i', 'b3')}${rk('i2t', 'e4')}${rk('i2t', 'b3')}${x.rare ? '<span class="chip warn">rare artist</span>' : ''}${x.topics ? '' : '<span class="chip">no topic labels</span>'}</div>
+    <div class="chips">${rk('t2i', 'e4')}${rk('t2i', 'b3')}${x.t2i.det !== undefined ? rk('t2i', 'det') : ''}${rk('i2t', 'e4')}${rk('i2t', 'b3')}${x.i2t.det !== undefined ? rk('i2t', 'det') : ''}${x.rare ? '<span class="chip warn">rare artist</span>' : ''}${x.topics ? '' : '<span class="chip">no topic labels</span>'}</div>
     <div class="tags"><b>Error type</b><div class="tb">${TAGS.map(g => `<button data-tag="${esc(g)}" class="${t.tags.includes(g) ? 'on' : ''}">${esc(g)}</button>`).join('')}</div>
     <textarea id="note" placeholder="Note (saved in this browser)">${esc(t.note)}</textarea></div></div></div>`;
   const nsAll = x.sents.length + x.extra.length, words = x.desc.split(/\s+/).length;
@@ -195,14 +205,15 @@ function renderItem() {
     <div class="hint">Topic from Bai et al. · weight = aggregator weight × number of sentences (1 = uniform) · view = E4's best-matching tile · rank = this sentence alone as a query (E4 / B3)</div>`;
   x.sents.forEach((s, k) => {
     const w = s.w == null ? null : Math.min(s.w / 3, 1);
-    h += `<div class="sent" data-view="${s.view ?? ''}"><div><div class="ty ${s.type || 'none'}">${esc(s.type || 'no label')}</div></div>
-      <div class="nums">w ${s.w ?? '—'}${w == null ? '' : `<div class="wbar"><i style="width:${(100 * w).toFixed(0)}%"></i></div>`}${esc(viewName(s.view))}${s.r_e4 ? `<br>alone: <span class="${rcls(s.r_e4)}">#${s.r_e4}</span>${s.r_b3 ? ` / <span class="${rcls(s.r_b3)}">#${s.r_b3}</span>` : ''}` : ''}</div>
+    h += `<div class="sent" data-view="${s.view ?? ''}" data-vdet="${s.view_det ?? ''}"><div><div class="ty ${s.type || 'none'}">${esc(s.type || 'no label')}</div></div>
+      <div class="nums">w ${s.w ?? '—'}${w == null ? '' : `<div class="wbar"><i style="width:${(100 * w).toFixed(0)}%"></i></div>`}${esc(viewName(s.view))}${s.view_det != null ? `<br><span style="color:var(--det)">det: ${esc(detName(x, s.view_det))}</span>` : ''}${s.r_e4 ? `<br>alone: <span class="${rcls(s.r_e4)}">#${s.r_e4}</span>${s.r_b3 ? ` / <span class="${rcls(s.r_b3)}">#${s.r_b3}</span>` : ''}` : ''}</div>
       <div>${esc(s.t)}</div></div>`;
   });
   if (dir === 't2i') {
     const top = x.t2i.e4_top;
     h += `<h3>E4: paintings retrieved for this description</h3><div class="strip">${top.map((j, k) => cand(j, k + 1, j === i)).join('')}${top.includes(i) ? '' : cand(i, x.t2i.e4, true)}</div>`;
     const tb = x.t2i.b3_top.slice(0, 3);
+    if (x.t2i.det_top) { const td = x.t2i.det_top; h += `<h3>E4-det: paintings retrieved for this description</h3><div class="strip">${td.map((j, k) => cand(j, k + 1, j === i)).join('')}${td.includes(i) ? '' : cand(i, x.t2i.det, true)}</div>`; }
     h += `<h3>B3: top 3</h3><div class="strip">${tb.map((j, k) => cand(j, k + 1, j === i)).join('')}${tb.includes(i) ? '' : cand(i, x.t2i.b3, true)}</div>`;
   } else {
     h += `<h3>E4: descriptions retrieved for this painting</h3>`;
@@ -219,16 +230,22 @@ function renderTagSum() {
   Object.values(store).forEach(v => { if (v.tags && v.tags.length) { n++; v.tags.forEach(g => c[g] = (c[g] || 0) + 1); } });
   $('#tagsum').textContent = n ? `${n} tagged: ` + Object.entries(c).sort((a, b) => b[1] - a[1]).map(([g, k]) => `${g} ${k}`).join(' · ') : '';
 }
-function showBox(v) {
-  const b = $('#box'); if (!b) return;
-  if (v === '' || v == null) { b.style.display = 'none'; return; }
-  const [x0, y0, w, hh] = viewBox(+v);
-  Object.assign(b.style, {left: `${100 * x0}%`, top: `${100 * y0}%`, width: `${100 * w}%`, height: `${100 * hh}%`, display: 'block'});
+const detName = (x, v) => v < 5 ? viewName(v) : `box ${v - 4} · ${x.boxes[v - 5]?.[4] ?? '?'}`;
+const detBox = (x, v) => { if (v < 5) return viewBox(v); const b = x.boxes[v - 5]; return b ? [b[0], b[1], b[2] - b[0], b[3] - b[1]] : null; };
+function place(el, r) {
+  if (!el) return;
+  if (!r) { el.style.display = 'none'; return; }
+  const [x0, y0, w, hh] = r;
+  Object.assign(el.style, {left: `${100 * x0}%`, top: `${100 * y0}%`, width: `${100 * w}%`, height: `${100 * hh}%`, display: 'block'});
+}
+function showBox(v, vd) {  // blue: E4's best grid tile; orange dashed: E4-det's best view (grid or detected box)
+  place($('#box'), v === '' || v == null ? null : viewBox(+v));
+  place($('#box2'), vd === '' || vd == null || !shown.length ? null : detBox(shown[cur].x, +vd));
 }
 $('#list').addEventListener('click', e => { const it = e.target.closest('.item'); if (it) { cur = +it.dataset.k; document.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.k === cur)); renderItem(); } });
-['#q', '#dir', '#case', '#ptype', '#sort', '#rare', '#untagged'].forEach(s => $(s).addEventListener('input', () => { cur = 0; renderList(); }));
-$('#main').addEventListener('mouseover', e => { const s = e.target.closest('.sent'); if (s) showBox(s.dataset.view); });
-$('#main').addEventListener('mouseout', e => { if (e.target.closest('.sent') && !e.relatedTarget?.closest?.('.sent')) showBox(null); });
+['#q', '#dir', '#case', '#ptype', '#sort', '#rare', '#untagged', '#showdet'].forEach(s => $(s).addEventListener('input', () => { cur = 0; renderList(); }));
+$('#main').addEventListener('mouseover', e => { const s = e.target.closest('.sent'); if (s) showBox(s.dataset.view, s.dataset.vdet); });
+$('#main').addEventListener('mouseout', e => { if (e.target.closest('.sent') && !e.relatedTarget?.closest?.('.sent')) showBox(null, null); });
 $('#main').addEventListener('click', e => {
   const b = e.target.closest('button[data-tag]');
   if (b) {
