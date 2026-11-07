@@ -45,14 +45,18 @@ class Aggregator(nn.Module):  # 800,001 parameters
         return g + s.lin(g)
 
 
-class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024
-    def __init__(s, d, ffn, e=768):
+class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024 (21 grid views, no regions)
+    # Grid views (global, 2x2, 4x4; the first n_grid of them) get learned position and scale embeddings. Optional
+    # region views (detected boxes, ours/detect_regions.py) get an embedding of their box (x1, y1, x2, y2) and a
+    # region-type embedding instead, and may be missing: `valid` masks them out of attention.
+    def __init__(s, d, ffn, e=768, n_grid=21, n_reg=0):
         super().__init__()
+        s.n_grid = n_grid
         s.inp, s.out = nn.Linear(e, d), nn.Linear(d, e)
         nn.init.zeros_(s.out.weight)
         nn.init.zeros_(s.out.bias)
         s.pos, s.scale, s.cls = (
-            nn.Parameter(torch.randn(21, d) * 0.02),
+            nn.Parameter(torch.randn(n_grid, d) * 0.02),
             nn.Parameter(torch.randn(3, d) * 0.02),
             nn.Parameter(torch.randn(1, 1, d) * 0.02),
         )
@@ -61,13 +65,23 @@ class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024
             2,
             enable_nested_tensor=False,
         )
-        s.register_buffer("sid", torch.tensor([0] + [1] * 4 + [2] * 16), persistent=False)
+        s.register_buffer("sid", torch.tensor(([0] + [1] * 4 + [2] * 16)[:n_grid]), persistent=False)
+        if n_reg:
+            s.box, s.reg = nn.Linear(4, d), nn.Parameter(torch.randn(1, 1, d) * 0.02)
 
-    def forward(s, x, drop=0.0):  # x [B, 21, 768] normalised views -> painting [B, 768], views [B, 21, 768]
-        z = torch.cat([s.cls.expand(len(x), -1, -1), s.inp(x) + s.pos + s.scale[s.sid]], 1)
-        pad = torch.zeros(len(x), 22, dtype=torch.bool, device=x.device)
-        if drop > 0:
-            pad[:, 2:] = torch.rand(len(x), 20, device=x.device) < drop  # never the [CLS] or the global view
+    def forward(s, x, drop=0.0, valid=None, boxes=None):
+        # x [B, n_grid + n_reg, 768] normalised views, valid [B, n_views] (False = no box), boxes [B, n_reg, 4]
+        # -> painting [B, 768], views [B, n_views, 768]
+        g = s.n_grid
+        t = [s.cls.expand(len(x), -1, -1), s.inp(x[:, :g]) + s.pos + s.scale[s.sid]]
+        if x.shape[1] > g:
+            t.append(s.inp(x[:, g:]) + s.box(boxes) + s.reg)
+        z = torch.cat(t, 1)
+        pad = torch.zeros(len(x), x.shape[1] + 1, dtype=torch.bool, device=x.device)
+        if valid is not None:
+            pad[:, 1:] = ~valid
+        if drop > 0:  # never the [CLS] or the global view
+            pad[:, 2:] |= torch.rand(len(x), x.shape[1] - 1, device=x.device) < drop
         o = s.out(s.enc(z, src_key_padding_mask=pad))
         return x[:, 0] + o[:, 0], x + o[:, 1:]
 

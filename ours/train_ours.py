@@ -22,6 +22,9 @@
 #                   sentences (biography, history) count less in sentence-tile matching.
 # --local_center   subtract each text's mean sentence-view score before the max over views, so one view cannot
 #                   be every sentence's best match (interference subtraction, as in token activation maps).
+# --coarse         grid views limited to the global view + 2x2 (the 4x4 tiles are dropped)
+# --regions dir    global + 2x2 + up to 10 detected boxes per painting (ours/detect_regions.py, cache_regions.py);
+#                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
 # Loss: metadata soft-target contrastive loss (proposal Loss section); --eps 0 is symmetric InfoNCE.
 #   m_ij = sum_f alpha_f [f_i = f_j] over author, school, timeframe, type; q_ij ~ [i = j] + eps m_ij [i != j].
 # Eval as ft_retrieval.py: R@1/5/10 and MedR both directions over the split, pessimistic ties; epoch chosen on val rsum
@@ -83,6 +86,10 @@ p.add_argument("--hard_chunk", type=int, default=4)
 p.add_argument("--local_loss", type=float, default=0.0)
 p.add_argument("--local_weighted", action="store_true")
 p.add_argument("--local_center", action="store_true")
+p.add_argument("--coarse", action="store_true", help="grid views: global + 2x2 only (no 4x4)")
+p.add_argument(
+    "--regions", default="", help="dir with regions_<split>.pt (ours/cache_regions.py): global + 2x2 + boxes"
+)
 p.add_argument(
     "--viz",
     default="",
@@ -109,15 +116,26 @@ torch.manual_seed(a.seed)
 np.random.seed(a.seed)
 rd = lambda s: pd.read_csv(f"{a.data}/semart_{s}.csv", sep="\t", encoding="latin1")
 D = {s: rd(s) for s in ["train", "val", "test"]}
-X = {s: torch.load(f"{a.feats}/tiles_{s}.pt").float() for s in D}
+n_grid = 5 if (a.coarse or a.regions) else 21  # views kept from the grid cache: global + 2x2 (+ 4x4)
+X = {s: torch.load(f"{a.feats}/tiles_{s}.pt")[:, :n_grid].float() for s in D}
+VM = BX = None  # with --regions: which views exist (boxes vary per painting) and the boxes
+if a.regions:
+    Rg = {s: torch.load(f"{a.regions}/regions_{s}.pt") for s in D}
+    X = {s: torch.cat([X[s], Rg[s]["feats"].float()], 1) for s in D}
+    VM = {s: torch.cat([torch.ones(len(X[s]), n_grid, dtype=torch.bool), Rg[s]["mask"]], 1) for s in D}
+    BX = {s: Rg[s]["boxes"].float() for s in D}
 if a.limit:
     D, X = {s: d.head(a.limit) for s, d in D.items()}, {s: x[: a.limit] for s, x in X.items()}
+    if VM is not None:
+        VM, BX = {s: m[: a.limit] for s, m in VM.items()}, {s: b[: a.limit] for s, b in BX.items()}
 assert all(len(D[s]) == len(X[s]) for s in D), "feature cache does not match the CSVs"
 if a.frac < 1:
     keep = np.sort(
         np.random.RandomState(a.seed).permutation(len(D["train"]))[: round(a.frac * len(D["train"]))]
     )
     D["train"], X["train"] = D["train"].iloc[keep].reset_index(drop=True), X["train"][keep]
+    if VM is not None:
+        VM["train"], BX["train"] = VM["train"][keep], BX["train"][keep]
 rare = (D["test"].AUTHOR.map(rd("train").AUTHOR.value_counts()).fillna(0) < 30).to_numpy()
 tok = CLIPTokenizer.from_pretrained(a.tok or "openai/clip-vit-large-patch14")
 _t = tok("a portrait of an old man")["input_ids"]
@@ -172,7 +190,7 @@ mods = nn.ModuleDict({"txt": txt, "tproj": tproj})
 if a.text == "sent":
     mods["agg"] = Aggregator()
 if a.image == "tiles":
-    mods["tiles"] = TileTransformer(a.d, a.ffn)
+    mods["tiles"] = TileTransformer(a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid)
 if a.local:
     mods["head"] = Head()
 if a.img_lora:
@@ -235,16 +253,27 @@ def glob(px):  # pixels [B, 3, 224, 224] -> normalised global view through the L
         return nrm(mods["vproj"](mods["vis"](pixel_values=px.to(dev)).pooler_output))
 
 
+def views(
+    split, ix
+):  # image_side inputs for rows ix of a split: view features, and with --regions mask and boxes
+    return dict(
+        x=X[split][ix], vm=None if VM is None else VM[split][ix], bx=None if BX is None else BX[split][ix]
+    )
+
+
 def image_side(
-    x, drop=0.0, g=None
-):  # x [B, 21, 768] -> painting embedding [B, 768], views [B, 21, 768]; g replaces the cached global view
+    x, drop=0.0, g=None, vm=None, bx=None
+):  # x [B, n_views, 768] -> painting embedding [B, 768], views [B, n_views, 768]; g replaces the cached global view
     x = nrm(x.to(dev))
     if g is not None:
         x = torch.cat([g[:, None], x[:, 1:]], 1)
     if a.image == "global":
         return x[:, 0], x
+    vm = None if vm is None else vm.to(dev)
     with torch.autocast(**amp):
-        u, V = mods["tiles"](x, drop)
+        u, V = mods["tiles"](x, drop, vm, None if bx is None else bx.to(dev))
+    if vm is not None:  # missing boxes repeat the global view: a duplicate never changes a max over views
+        V = torch.where(vm[..., None], V, V[:, :1])
     return nrm(u), V.float()
 
 
@@ -270,7 +299,7 @@ if (
     qs = range(len(D["test"])) if a.viz_q == "all" else [int(i) for i in a.viz_q.split(",")]
     for q in torch.tensor(list(qs)).split(64):
         with torch.no_grad():
-            u, V = image_side(X["test"][q])
+            u, V = image_side(**views("test", q))
             v, E, owner = text_side("test", q)
             pos = segs("test", q)[3].to(dev)
             sc = mods["agg"].score(E + mods["agg"].pos[pos]).squeeze(-1).float().cpu()
@@ -287,7 +316,7 @@ if (
                 sim = (
                     sim
                     - (
-                        torch.zeros(len(q), 21).index_add_(0, o, sim)
+                        torch.zeros(len(q), sim.shape[1]).index_add_(0, o, sim)
                         / torch.bincount(o, minlength=len(q))[:, None]
                     )[o]
                 )
@@ -334,7 +363,7 @@ if (
         cv, ci = torch.full((n, K), -1e9, device=dev), torch.zeros(n, K, dtype=torch.long, device=dev)
         with torch.no_grad():
             for i in range(0, n, 256):
-                u, V = image_side(X[split][i : i + 256])
+                u, V = image_side(**views(split, slice(i, i + 256)))
                 U.append(u)
                 VV.append(V)
             U, VV = torch.cat(U), torch.cat(VV)
@@ -401,7 +430,7 @@ if (
         )
         U, VV = [], []
         for i in range(0, n, 256):
-            u, V = image_side(X["test"][i : i + 256], g=None if G is None else G[i : i + 256])
+            u, V = image_side(**views("test", slice(i, i + 256)), g=None if G is None else G[i : i + 256])
             U.append(u)
             VV.append(V)
         U, VV = torch.cat(U), torch.cat(VV)
@@ -463,7 +492,7 @@ def evaluate(split, tkey):
         else None
     )
     for i in range(0, n, 256):
-        u, V = image_side(X[split][i : i + 256], g=None if G is None else G[i : i + 256])
+        u, V = image_side(**views(split, slice(i, i + 256)), g=None if G is None else G[i : i + 256])
         U.append(u)
         VV.append(V)
     U, VV = torch.cat(U), torch.cat(VV)
@@ -541,7 +570,7 @@ for ep in range(1, a.epochs + 1):
     )
     for px, idx in it_:
         v, E, owner = text_side("train", idx)
-        u, V = image_side(X["train"][idx], a.tile_drop, None if px is None else glob(px))
+        u, V = image_side(**views("train", idx), drop=a.tile_drop, g=None if px is None else glob(px))
         same += same_key_share(idx)
         lg = logit_scale.exp().clamp(max=100) * score(v, E, owner, u, V).T  # images x texts
         Q = targets(idx)
