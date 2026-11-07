@@ -4,6 +4,7 @@
 # artist names masked (same masking as zeroshot.py), CLIP tokenizer truncation at 77 tokens. AdamW, 1-epoch linear
 # warmup then cosine; epoch chosen on val rsum (R@1+R@5+R@10, both directions, masked text); test run once with the
 # best epoch, on masked and raw text, without and with train-mean modality centring (as centre_train.py).
+# --keep_names trains and selects the epoch on raw text (artist names kept); test reports masked and raw.
 # Usage: ft_retrieval.py --data <packed SemArt dir> --out <dir> [--epochs 12 --bs 128 --seed 0 --frac 0.5 --limit N]
 import argparse
 import os
@@ -33,6 +34,7 @@ p.add_argument("--seed", type=int, default=0)
 p.add_argument("--tok", default="", help="local CLIP tokenizer dir (vocab.json, merges.txt, ...)")
 p.add_argument("--workers", type=int, default=4)
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
+p.add_argument("--keep_names", action="store_true", help="train/val on raw text (names kept)")
 p.add_argument(
     "--eval_sent", default="", help="sentence-level test: best.pt of a run, or 'frozen' for B1; no training"
 )
@@ -101,7 +103,7 @@ def tokens(d, masked):
     return b["input_ids"], b["attention_mask"]
 
 
-TOK = {s: tokens(d, True) for s, d in D.items()}
+TOK = {s: tokens(d, s == "test" or not a.keep_names) for s, d in D.items()}  # test: always masked
 TOK["test_raw"] = tokens(D["test"], False)
 MEAN, STD = (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)
 BIC = T.InterpolationMode.BICUBIC

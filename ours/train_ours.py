@@ -26,6 +26,8 @@
 # --agg_layers k   k Transformer layers across the sentences of a description before the aggregator scores them
 # --tile_arch pool attention pooling over the views (as the aggregator over sentences) instead of the Transformer;
 #                   views are not contextualised, the pooled vector is added to the global view.
+# --keep_names     train and select epochs on raw text (artist names kept, as in prior SemArt work); test still
+#                   reports both masked and raw text.
 # --coarse         grid views limited to the global view + 2x2 (the 4x4 tiles are dropped)
 # --regions dir    global + 2x2 + up to 10 detected boxes per painting (ours/detect_regions.py, cache_regions.py);
 #                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
@@ -80,6 +82,7 @@ p.add_argument("--frac", type=float, default=1.0, help="learning curve: fraction
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--tok", default="")
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
+p.add_argument("--keep_names", action="store_true", help="train/val on raw text (names kept)")
 p.add_argument("--img_lora", action="store_true")
 p.add_argument("--images", default="data/semart336/Images", help="image dir for --img_lora")
 p.add_argument("--workers", type=int, default=4)
@@ -157,7 +160,7 @@ def tokens(d, masked):  # text.tokenize with this run's tokenizer and --text mod
     return tokenize(d, masked, tok, a.text == "trunc", sents_v2 if a.split == "v2" else sents)
 
 
-TOK = {s: tokens(d, True) for s, d in D.items()}
+TOK = {s: tokens(d, s == "test" or not a.keep_names) for s, d in D.items()}  # test: always masked
 TOK["test_raw"] = tokens(D["test"], False)
 start = {
     s: torch.cat(
