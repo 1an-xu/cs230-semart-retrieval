@@ -70,13 +70,17 @@ p.add_argument("--eps", type=float, default=0.0)
 p.add_argument("--alpha", default="author=1,school=0.1,timeframe=0.1,type=0.1", help="field weights alpha_f")
 p.add_argument("--d", type=int, default=256)
 p.add_argument("--ffn", type=int, default=1024)
-p.add_argument(
-    "--tile_drop", type=float, default=0.1, help="train: drop each non-global view with this probability"
-)
+p.add_argument("--tile_drop", type=float, default=0.1, help="train: drop each non-global view with this probability")
 p.add_argument("--epochs", type=int, default=15)
 p.add_argument("--patience", type=int, default=3)
 p.add_argument("--bs", type=int, default=128)
 p.add_argument("--lr", type=float, default=1e-4, help="LoRA")
+p.add_argument(
+    "--max_scale",
+    type=float,
+    default=100.0,
+    help="upper clamp on exp(logit_scale); at 100 the scale never trains (float32 exp(log 100) > 100)",
+)
 p.add_argument("--lr_new", type=float, default=2e-4, help="our modules")
 p.add_argument("--clip", type=float, default=1.0, help="gradient norm clip")
 p.add_argument("--rank", type=int, default=16)
@@ -85,27 +89,19 @@ p.add_argument("--seed", type=int, default=0)
 p.add_argument("--tok", default="")
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
 p.add_argument("--keep_names", action="store_true", help="train/val on raw text (names kept)")
-p.add_argument(
-    "--phrases", action="store_true", help="sentence-tile matching on phrases (text.phrases), not sentences"
-)
+p.add_argument("--phrases", action="store_true", help="sentence-tile matching on phrases (text.phrases), not sentences")
 p.add_argument("--img_lora", action="store_true")
 p.add_argument("--images", default="data/semart336/Images", help="image dir for --img_lora")
 p.add_argument("--workers", type=int, default=4)
-p.add_argument(
-    "--hard_key", default="", help="hard-negative batches by this field, e.g. author or school+timeframe"
-)
+p.add_argument("--hard_key", default="", help="hard-negative batches by this field, e.g. author or school+timeframe")
 p.add_argument("--hard_chunk", type=int, default=4)
 p.add_argument("--local_loss", type=float, default=0.0)
 p.add_argument("--local_weighted", action="store_true")
 p.add_argument("--local_center", action="store_true")
 p.add_argument("--coarse", action="store_true", help="grid views: global + 2x2 only (no 4x4)")
 p.add_argument("--split", choices=["v1", "v2"], default="v1", help="sentence splitter (ours/text.py)")
-p.add_argument(
-    "--agg_layers", type=int, default=0, help="Transformer layers across sentences in the aggregator"
-)
-p.add_argument(
-    "--tile_arch", choices=["transformer", "pool"], default="transformer", help="--image tiles module"
-)
+p.add_argument("--agg_layers", type=int, default=0, help="Transformer layers across sentences in the aggregator")
+p.add_argument("--tile_arch", choices=["transformer", "pool"], default="transformer", help="--image tiles module")
 p.add_argument(
     "--regions", default="", help="dir with regions_<split>.pt (ours/cache_regions.py): global + 2x2 + boxes"
 )
@@ -124,9 +120,7 @@ p.add_argument("--dump_k", type=int, default=64)
 p.add_argument("--eval_sent", default="", help="sentence-level test: best.pt of a run; no training")
 p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
 a = p.parse_args()
-assert not a.phrases or (
-    a.local and not (a.local_weighted or a.dump or a.eval_sent)
-), "--phrases: with --local only"
+assert not a.phrases or (a.local and not (a.local_weighted or a.dump or a.eval_sent)), "--phrases: with --local only"
 assert not a.local or (a.text == "sent" and a.image == "tiles"), "--local needs --text sent --image tiles"
 od = f"{a.out}/seed{a.seed}"
 os.makedirs(od, exist_ok=True)
@@ -152,9 +146,7 @@ if a.limit:
         VM, BX = {s: m[: a.limit] for s, m in VM.items()}, {s: b[: a.limit] for s, b in BX.items()}
 assert all(len(D[s]) == len(X[s]) for s in D), "feature cache does not match the CSVs"
 if a.frac < 1:
-    keep = np.sort(
-        np.random.RandomState(a.seed).permutation(len(D["train"]))[: round(a.frac * len(D["train"]))]
-    )
+    keep = np.sort(np.random.RandomState(a.seed).permutation(len(D["train"]))[: round(a.frac * len(D["train"]))])
     D["train"], X["train"] = D["train"].iloc[keep].reset_index(drop=True), X["train"][keep]
     if VM is not None:
         VM["train"], BX["train"] = VM["train"][keep], BX["train"][keep]
@@ -182,9 +174,7 @@ start = {
 
 
 split_fn = sents_v2 if a.split == "v2" else sents
-phr_fn = lambda t: [
-    x for sn in split_fn(t)[:MAXS] for x in phrases(sn)
-]  # phrases of the sentences the model reads
+phr_fn = lambda t: [x for sn in split_fn(t)[:MAXS] for x in phrases(sn)]  # phrases of the sentences the model reads
 if a.phrases:  # phrase segments for the local head, same texts and masking as TOK
     TOKP = {
         s: tokenize(D[s.replace("_raw", "")], m, tok, False, phr_fn, MAXP)
@@ -283,9 +273,7 @@ BIC = T.InterpolationMode.BICUBIC
 train_tf = T.Compose(
     [T.RandomResizedCrop(224, scale=(0.5, 1.0), interpolation=BIC), T.ToTensor(), T.Normalize(MEAN, STD)]
 )
-eval_tf = T.Compose(
-    [T.Resize(224, interpolation=BIC), T.CenterCrop(224), T.ToTensor(), T.Normalize(MEAN, STD)]
-)
+eval_tf = T.Compose([T.Resize(224, interpolation=BIC), T.CenterCrop(224), T.ToTensor(), T.Normalize(MEAN, STD)])
 
 
 class Pix(Dataset):
@@ -304,12 +292,8 @@ def glob(px):  # pixels [B, 3, 224, 224] -> normalised global view through the L
         return nrm(mods["vproj"](mods["vis"](pixel_values=px.to(dev)).pooler_output))
 
 
-def views(
-    split, ix
-):  # image_side inputs for rows ix of a split: view features, and with --regions mask and boxes
-    return dict(
-        x=X[split][ix], vm=None if VM is None else VM[split][ix], bx=None if BX is None else BX[split][ix]
-    )
+def views(split, ix):  # image_side inputs for rows ix of a split: view features, and with --regions mask and boxes
+    return dict(x=X[split][ix], vm=None if VM is None else VM[split][ix], bx=None if BX is None else BX[split][ix])
 
 
 def image_side(
@@ -364,9 +348,7 @@ if (
                 F.normalize(mods["head"].ps(E).float(), dim=-1),
                 F.normalize(mods["head"].pt(V).float(), dim=-1)[owner],
             ).cpu()
-            if (
-                a.local_center
-            ):  # the same centering as the score, so the statistics describe what the model uses
+            if a.local_center:  # the same centering as the score, so the statistics describe what the model uses
                 o = owner.cpu()
                 sim = (
                     sim
@@ -403,7 +385,7 @@ if (
     st = torch.load(a.dump, map_location="cpu")
     mods.load_state_dict(st["mods"], strict=False)
     mods.eval()
-    out = {"scale": st["logit_scale"].exp().clamp(max=100).item()}
+    out = {"scale": st["logit_scale"].exp().clamp(max=a.max_scale).item()}
     for split in ["train", "val", "test"]:
         n = len(D[split])
         K = min(a.dump_k, n)
@@ -460,28 +442,19 @@ if (
     raise SystemExit
 
 
-if (
-    a.eval_sent
-):  # each labelled test sentence is its own text -> image query; rank of its painting among the test set
+if a.eval_sent:  # each labelled test sentence is its own text -> image query; rank of its painting among the test set
     st = torch.load(a.eval_sent, map_location="cpu")
     mods.load_state_dict(st["mods"], strict=False)
     mods.eval()
     Q = json.load(open(a.sent_queries))
     truth = torch.tensor([q["test_idx"] for q in Q])
     # tokens from the start of the masked description to the end of the sentence: inside CLIP's first 77 or not
-    desc = {
-        i: mask(str(D["test"].DESCRIPTION.iloc[i]), D["test"].AUTHOR.iloc[i]) for i in set(truth.tolist())
-    }
+    desc = {i: mask(str(D["test"].DESCRIPTION.iloc[i]), D["test"].AUTHOR.iloc[i]) for i in set(truth.tolist())}
     end_tok = [len(tok(desc[q["test_idx"]][: q["char_start"]] + " " + q["text"])["input_ids"]) for q in Q]
     n = len(D["test"])
     with torch.no_grad():
         G = (
-            torch.cat(
-                [
-                    glob(px)
-                    for px, _ in DataLoader(Pix("test", eval_tf), batch_size=128, num_workers=a.workers)
-                ]
-            )
+            torch.cat([glob(px) for px, _ in DataLoader(Pix("test", eval_tf), batch_size=128, num_workers=a.workers)])
             if a.img_lora
             else None
         )
@@ -506,9 +479,7 @@ if (
                     max_length=77,
                     return_tensors="pt",
                 )
-                L = int(
-                    b["attention_mask"].sum(1).max()
-                )  # pad = eos in CLIP, so cutting padding keeps pooling right
+                L = int(b["attention_mask"].sum(1).max())  # pad = eos in CLIP, so cutting padding keeps pooling right
                 ids, am = b["input_ids"][:, :L].to(dev), b["attention_mask"][:, :L].to(dev)
                 owner = torch.arange(len(qs), device=dev)
                 pos = (
@@ -542,9 +513,7 @@ def evaluate(split, tkey):
     n = len(D[split])
     U, VV = [], []
     G = (
-        torch.cat(
-            [glob(px) for px, _ in DataLoader(Pix(split, eval_tf), batch_size=128, num_workers=a.workers)]
-        )
+        torch.cat([glob(px) for px, _ in DataLoader(Pix(split, eval_tf), batch_size=128, num_workers=a.workers)])
         if a.img_lora
         else None
     )
@@ -578,15 +547,11 @@ nb = ntr // a.bs if ntr >= a.bs else 1
 steps, warm = a.epochs * nb, nb
 sched = torch.optim.lr_scheduler.LambdaLR(
     opt,
-    lambda s: (
-        (s + 1) / warm if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm)))
-    ),
+    lambda s: ((s + 1) / warm if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, steps - warm)))),
 )
 hard = None
 if a.hard_key:
-    hard = pd.factorize(
-        D["train"][[f.upper() for f in a.hard_key.split("+")]].astype(str).agg("|".join, axis=1)
-    )[0]
+    hard = pd.factorize(D["train"][[f.upper() for f in a.hard_key.split("+")]].astype(str).agg("|".join, axis=1))[0]
 
 
 def epoch_batches():  # list of nb index tensors; with --hard_key, chunks of hard_chunk same-key paintings, chunks shuffled
@@ -594,9 +559,7 @@ def epoch_batches():  # list of nb index tensors; with --hard_key, chunks of har
         perm = torch.randperm(ntr)
     else:
         r = np.random.permutation(ntr)
-        o = r[
-            np.argsort(np.random.permutation(hard.max() + 1)[hard[r]], kind="stable")
-        ]  # grouped by key, random order
+        o = r[np.argsort(np.random.permutation(hard.max() + 1)[hard[r]], kind="stable")]  # grouped by key, random order
         ch = [o[i : i + a.hard_chunk] for i in range(0, ntr, a.hard_chunk)]
         perm = torch.from_numpy(np.concatenate([ch[k] for k in np.random.permutation(len(ch))]))
     return [perm[b * a.bs : (b + 1) * a.bs] for b in range(nb)] if ntr >= a.bs else [perm]
@@ -629,11 +592,11 @@ for ep in range(1, a.epochs + 1):
         v, E, owner = text_side("train", idx)
         u, V = image_side(**views("train", idx), drop=a.tile_drop, g=None if px is None else glob(px))
         same += same_key_share(idx)
-        lg = logit_scale.exp().clamp(max=100) * score(v, E, owner, u, V).T  # images x texts
+        lg = logit_scale.exp().clamp(max=a.max_scale) * score(v, E, owner, u, V).T  # images x texts
         Q = targets(idx)
         loss = soft_target_infonce(lg, Q)
         if a.local_loss > 0:  # auxiliary loss on the local (sentence-tile) score alone
-            loss = loss + a.local_loss * infonce(logit_scale.exp().clamp(max=100) * score.last_local)
+            loss = loss + a.local_loss * infonce(logit_scale.exp().clamp(max=a.max_scale) * score.last_local)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(lora_p + new_p + mix_p + [logit_scale], a.clip)
