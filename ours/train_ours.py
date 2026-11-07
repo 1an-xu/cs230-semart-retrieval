@@ -28,6 +28,8 @@
 # --agg_layers k   k Transformer layers across the sentences of a description before the aggregator scores them
 # --tile_arch pool attention pooling over the views (as the aggregator over sentences) instead of the Transformer;
 #                   views are not contextualised, the pooled vector is added to the global view.
+# --add_title      prepend the painting's title as the first sentence of every description (all splits), as the
+#                   SemArt paper's text input (comment + title); masking, when on, also applies to it.
 # --keep_names     train and select epochs on raw text (artist names kept, as in prior SemArt work); test still
 #                   reports both masked and raw text.
 # --phrases        the local head matches phrases (sentences cut at clause and attribute words, text.phrases)
@@ -98,6 +100,7 @@ p.add_argument("--frac", type=float, default=1.0, help="learning curve: fraction
 p.add_argument("--seed", type=int, default=0)
 p.add_argument("--tok", default="")
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
+p.add_argument("--add_title", action="store_true", help="prepend the painting title to every description")
 p.add_argument("--keep_names", action="store_true", help="train/val on raw text (names kept)")
 p.add_argument(
     "--phrases", action="store_true", help="sentence-tile matching on phrases (text.phrases), not sentences"
@@ -156,6 +159,9 @@ torch.manual_seed(a.seed)
 np.random.seed(a.seed)
 rd = lambda s: pd.read_csv(f"{a.data}/semart_{s}.csv", sep="\t", encoding="latin1")
 D = {s: rd(s) for s in ["train", "val", "test"]}
+if a.add_title:  # the painting's title as the description's first sentence, as the SemArt paper's text input
+    for d in D.values():
+        d["DESCRIPTION"] = d.TITLE.astype(str).str.strip().str.rstrip(".") + ". " + d.DESCRIPTION.astype(str)
 n_grid = 5 if (a.coarse or a.regions) else 21  # views kept from the grid cache: global + 2x2 (+ 4x4)
 X = {s: torch.load(f"{a.feats}/tiles_{s}.pt")[:, :n_grid].float() for s in D}
 VM = BX = None  # with --regions: which views exist (boxes vary per painting) and the boxes
