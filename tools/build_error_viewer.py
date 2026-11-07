@@ -9,6 +9,7 @@ import difflib
 import json
 import os
 import shutil
+import time
 import sys
 
 import numpy as np
@@ -181,8 +182,8 @@ setup = (
 )
 with open(f"{a.out}/data.js", "w") as f:
     f.write("const D = " + json.dumps({"setup": setup, "items": items}, ensure_ascii=False) + ";\n")
-shutil.copy(
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "error_viewer.html"), f"{a.out}/index.html"
-)
+html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "error_viewer.html")).read()
+# a version tag on data.js so the browser does not keep showing a cached build of another protocol
+open(f"{a.out}/index.html", "w").write(html.replace('src="data.js"', f'src="data.js?v={int(time.time())}"'))
 n1 = sum(x["t2i"]["e4"] > 1 for x in items)
 print(f"wrote {a.out}/index.html: {len(items)} paintings, {n1} text->image failures at R@1 for E4")
