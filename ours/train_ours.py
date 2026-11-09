@@ -469,8 +469,18 @@ if (
         )
         cv, ci = torch.full((n, K), -1e9, device=dev), torch.zeros(n, K, dtype=torch.long, device=dev)
         with torch.no_grad():
+            G = (  # with --img_lora the whole view goes through the LoRA image tower, as in evaluate()
+                torch.cat(
+                    [
+                        glob(px)
+                        for px, _ in DataLoader(Pix(split, eval_tf), batch_size=128, num_workers=a.workers)
+                    ]
+                )
+                if a.img_lora
+                else None
+            )
             for i in range(0, n, 256):
-                u, V = image_side(**views(split, slice(i, i + 256)))
+                u, V = image_side(**views(split, slice(i, i + 256)), g=None if G is None else G[i : i + 256])
                 U.append(u)
                 VV.append(V)
             U, VV = torch.cat(U), torch.cat(VV)
