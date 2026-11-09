@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SemArt Retrieval Errors</title>
+<style>
+:root {
+  --bg: #f7f6f3; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e3e1dc;
+  --ok: #1f8a4c; --ok-bg: #e6f4ec; --bad: #c0392b; --bad-bg: #fbeae8; --accent: #3d5a98; --chip: #efede8;
+  --warn: #9a6a00; --warn-bg: #fff3d6; --content: #2a78d6; --form: #1baf7a; --context: #eb6834; --det: #e8590c;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141416; --panel: #1d1d20; --ink: #ececee; --muted: #9a9aa2; --line: #2e2e33;
+    --ok: #4cc782; --ok-bg: #16301f; --bad: #ef6b5d; --bad-bg: #3a1c19; --accent: #8fa8e6; --chip: #2a2a2f;
+    --warn: #e6b450; --warn-bg: #3a2f14; --content: #3987e5; --form: #199e70; --context: #d95926; --det: #ff922b;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #141416; --panel: #1d1d20; --ink: #ececee; --muted: #9a9aa2; --line: #2e2e33;
+  --ok: #4cc782; --ok-bg: #16301f; --bad: #ef6b5d; --bad-bg: #3a1c19; --accent: #8fa8e6; --chip: #2a2a2f;
+  --warn: #e6b450; --warn-bg: #3a2f14; --content: #3987e5; --form: #199e70; --context: #d95926; --det: #ff922b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+header { padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0; }
+header .setup { color: var(--muted); font-size: 12px; flex: 1; min-width: 260px; }
+.hint { color: var(--muted); font-size: 12px; }
+button { font: inherit; font-size: 12px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); cursor: pointer; }
+button:hover { border-color: var(--accent); }
+.layout { display: grid; grid-template-columns: 300px 1fr; height: calc(100vh - 54px); }
+aside { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.filters { padding: 10px; display: grid; gap: 6px; border-bottom: 1px solid var(--line); }
+.filters input[type=search], .filters select { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+.filters label { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+.list { overflow-y: auto; flex: 1; }
+.item { padding: 7px 10px; border-bottom: 1px solid var(--line); cursor: pointer; display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; }
+.item:hover, .item.sel { background: var(--chip); }
+.item.sel { box-shadow: inset 3px 0 0 var(--accent); }
+.item .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .au { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .rk { font-variant-numeric: tabular-nums; font-size: 12px; text-align: right; }
+.item .tagged { color: var(--accent); font-size: 11px; }
+.r1 { color: var(--ok); } .r10 { color: var(--warn); } .rbad { color: var(--bad); }
+main { overflow-y: auto; padding: 16px 20px 48px; min-width: 0; }
+.top { display: grid; grid-template-columns: minmax(240px, 420px) 1fr; gap: 20px; align-items: start; }
+.fig { position: relative; line-height: 0; }
+.fig img { width: 100%; border-radius: 6px; cursor: zoom-in; }
+.box { position: absolute; border: 3px solid var(--accent); border-radius: 4px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); pointer-events: none; display: none; }
+.box2 { position: absolute; border: 3px dashed var(--det); border-radius: 4px; pointer-events: none; display: none; }
+.dbox { position: absolute; border: 1.5px solid var(--det); border-radius: 3px; pointer-events: none; }
+.dbox span { position: absolute; top: 0; left: 0; background: var(--det); color: #fff; font-size: 10.5px; line-height: 1.3; padding: 0 3px; white-space: nowrap; }
+.legend i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin: 0 4px 0 8px; }
+h2 { margin: 0 0 4px; font-size: 21px; }
+h3 { margin: 22px 0 8px; font-size: 15px; }
+.meta { color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+.chip { background: var(--chip); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+.chip.ok { background: var(--ok-bg); color: var(--ok); } .chip.bad { background: var(--bad-bg); color: var(--bad); } .chip.warn { background: var(--warn-bg); color: var(--warn); }
+.tags { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.tags .tb { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+.tags button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tags textarea { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; padding: 6px; }
+.sent { display: grid; grid-template-columns: 74px 92px 1fr; gap: 10px; padding: 7px 8px; border-bottom: 1px solid var(--line); cursor: default; }
+.sent:hover, .sent.pin { background: var(--chip); }
+.sent .ty { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.ty.content { color: var(--content); } .ty.form { color: var(--form); } .ty.context { color: var(--context); } .ty.none { color: var(--muted); }
+.sent .nums { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.5; }
+.wbar { height: 4px; background: var(--chip); border-radius: 2px; margin-top: 3px; overflow: hidden; }
+.wbar i { display: block; height: 100%; background: var(--accent); }
+.fullq { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); line-height: 1.65; font-size: 14px; }
+.fullq .out { color: var(--muted); background: var(--chip); border-radius: 3px; }
+.fullq .extra { color: var(--muted); text-decoration: line-through; }
+.fullq .cut { display: inline-block; margin: 0 4px; padding: 0 6px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); font-size: 11px; font-weight: 600; }
+.strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+.cand { flex: 0 0 150px; font-size: 12px; }
+.cand img { width: 150px; height: 120px; object-fit: cover; border-radius: 6px; border: 3px solid transparent; cursor: zoom-in; }
+.cand.true img { border-color: var(--ok); }
+.cand .cap { color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.dcand { display: grid; grid-template-columns: 90px 1fr; gap: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; background: var(--panel); }
+.dcand.true { border-color: var(--ok); }
+.dcand img { width: 90px; height: 72px; object-fit: cover; border-radius: 4px; }
+.dcand .txt { font-size: 12.5px; }
+#lb { position: fixed; inset: 0; background: rgba(0,0,0,.82); display: none; align-items: center; justify-content: center; flex-direction: column; gap: 8px; z-index: 9; }
+#lb img { max-width: 94vw; max-height: 86vh; }
+#lb div { color: #eee; font-size: 13px; }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; height: auto; }
+  aside { max-height: 45vh; }
+  .top { grid-template-columns: 1fr; }
+  .sent { grid-template-columns: 64px 1fr; }
+  .sent .nums { grid-column: 1; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>SemArt Retrieval Errors</h1><span class="setup" id="setup"></span>
+  <span class="hint legend">j/k or ↑/↓: next · hover a sentence:<i style="border-top:3px solid var(--accent)"></i>E4 tile<i style="border-top:3px dashed var(--det)"></i>E4-det view</span>
+  <span class="hint" id="tagsum"></span><button id="export">Export tags (CSV)</button>
+</header>
+<div class="layout">
+  <aside>
+    <div class="filters">
+      <input type="search" id="q" placeholder="Search title, artist or text…">
+      <select id="dir"><option value="t2i">Text → image (description finds painting)</option><option value="i2t">Image → text (painting finds description)</option></select>
+      <select id="case">
+        <option value="fail">E4 fails (rank &gt; 1)</option>
+        <option value="fail10">E4 misses top 10</option>
+        <option value="e4only">E4 fails, B3 succeeds</option>
+        <option value="b3only">B3 fails, E4 succeeds</option>
+        <option value="both">Both fail</option>
+        <option value="detfix">E4 fails, E4-det succeeds</option>
+        <option value="detbreak">E4 succeeds, E4-det fails</option>
+        <option value="all">All test paintings</option>
+      </select>
+      <select id="ptype"><option value="">All painting types</option></select>
+      <select id="sort"><option value="worst">Sort: E4 rank, worst first</option><option value="gap">Sort: E4 rank − B3 rank</option><option value="idx">Sort: test order</option></select>
+      <label><input type="checkbox" id="rare"> Rare artists only (&lt; 30 training works)</label>
+      <label><input type="checkbox" id="untagged"> Untagged only</label>
+      <label><input type="checkbox" id="showdet"> Show detected boxes on the painting</label>
+      <div class="hint" id="count"></div>
+    </div>
+    <div class="list" id="list"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+<div id="lb"><img alt=""><div></div></div>
+<script src="data.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const TAGS = ['context-only text', 'text about another work', 'visually similar paintings', 'generic visual text',
+  'detail missed', 'noisy or merged text', 'ground truth doubtful', 'other'];
+const KEY = 'semart_error_tags_v1';
+let store = {};
+try { store = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { store = {}; }
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {} };
+const tagsOf = f => store[f] || {tags: [], note: ''};
+$('#setup').textContent = D.setup;
+[...new Set(D.items.map(x => x.type))].sort().forEach(t => $('#ptype').insertAdjacentHTML('beforeend', `<option value="${esc(t)}">${esc(t)}</option>`));
+const rcls = r => r === 1 ? 'r1' : r <= 10 ? 'r10' : 'rbad';
+const viewName = v => v == null ? '—' : v === 0 ? 'whole image' : v <= 4 ? `2×2 r${Math.floor((v - 1) / 2) + 1}c${(v - 1) % 2 + 1}` : `4×4 r${Math.floor((v - 5) / 4) + 1}c${(v - 5) % 4 + 1}`;
+const viewBox = v => { if (v === 0) return [0, 0, 1, 1]; const g = v <= 4 ? 2 : 4, k = v <= 4 ? v - 1 : v - 5; return [(k % g) / g, Math.floor(k / g) / g, 1 / g, 1 / g]; };
+let shown = [], cur = 0;
+function filtered() {
+  const dir = $('#dir').value, cs = $('#case').value, q = $('#q').value.trim().toLowerCase(), pt = $('#ptype').value;
+  let L = D.items.map((x, i) => ({x, i})).filter(({x}) => {
+    const e = x[dir].e4, b = x[dir].b3;
+    if (cs === 'fail' && e <= 1) return false;
+    if (cs === 'fail10' && e <= 10) return false;
+    if (cs === 'e4only' && !(e > 1 && b === 1)) return false;
+    if (cs === 'b3only' && !(b > 1 && e === 1)) return false;
+    if (cs === 'both' && !(e > 1 && b > 1)) return false;
+    const dt = x[dir].det;
+    if (cs === 'detfix' && !(dt !== undefined && e > 1 && dt === 1)) return false;
+    if (cs === 'detbreak' && !(dt !== undefined && e === 1 && dt > 1)) return false;
+    if ($('#rare').checked && !x.rare) return false;
+    if ($('#untagged').checked && tagsOf(x.file).tags.length) return false;
+    if (pt && x.type !== pt) return false;
+    if (q && !(x.title + ' ' + x.author + ' ' + x.desc).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const s = $('#sort').value;
+  if (s === 'worst') L.sort((a, b) => b.x[dir].e4 - a.x[dir].e4);
+  else if (s === 'gap') L.sort((a, b) => (b.x[dir].e4 - b.x[dir].b3) - (a.x[dir].e4 - a.x[dir].b3));
+  return L;
+}
+function renderList() {
+  const dir = $('#dir').value; shown = filtered();
+  $('#count').textContent = `${shown.length} of ${D.items.length} paintings`;
+  $('#list').innerHTML = shown.map(({x}, k) => `<div class="item${k === cur ? ' sel' : ''}" data-k="${k}">
+    <div class="nm">${esc(x.title)}</div><div class="rk"><span class="${rcls(x[dir].e4)}">E4 #${x[dir].e4}</span></div>
+    <div class="au">${esc(x.author)} · ${esc(x.type)}${tagsOf(x.file).tags.length ? ' · <span class="tagged">tagged</span>' : ''}</div><div class="rk"><span class="${rcls(x[dir].b3)}">B3 #${x[dir].b3}</span></div></div>`).join('');
+  renderItem(); renderTagSum();
+}
+function cand(i, rank, isTrue) {
+  const y = D.items[i];
+  return `<div class="cand${isTrue ? ' true' : ''}"><img loading="lazy" src="img/${esc(y.file)}" data-cap="${esc(y.title + ' — ' + y.author)}" alt="${esc(y.title)}">
+    <div><b>#${rank}</b>${isTrue ? ' <span class="chip ok">true</span>' : ''}</div><div class="cap" title="${esc(y.title + ' — ' + y.author)}">${esc(y.title)} · ${esc(y.author)}</div></div>`;
+}
+function renderItem() {
+  if (!shown.length) { $('#main').innerHTML = '<p class="meta">No painting matches the filters.</p>'; return; }
+  cur = Math.min(cur, shown.length - 1);
+  const {x, i} = shown[cur], dir = $('#dir').value, t = tagsOf(x.file);
+  const rk = (d, m) => `<span class="chip ${x[d][m] === 1 ? 'ok' : x[d][m] <= 10 ? 'warn' : 'bad'}">${m.toUpperCase()} ${d === 't2i' ? 'text→image' : 'image→text'}: #${x[d][m]}</span>`;
+  let h = `<div class="top"><div class="fig" id="fig"><img src="img/${esc(x.file)}" data-cap="${esc(x.title + ' — ' + x.author)}" alt="${esc(x.title)}"><div class="box" id="box"></div><div class="box2" id="box2"></div>${$('#showdet').checked ? x.boxes.map(b => `<div class="dbox" style="left:${100 * b[0]}%;top:${100 * b[1]}%;width:${100 * (b[2] - b[0])}%;height:${100 * (b[3] - b[1])}%"><span>${esc(b[4])}</span></div>`).join('') : ''}</div><div>
+    <h2>${esc(x.title)}</h2><div class="meta">${esc(x.author)} · ${esc(x.type)} · ${esc(x.school)} · ${esc(x.timeframe)} · ${esc(x.technique)}</div>
+    <div class="chips">${rk('t2i', 'e4')}${rk('t2i', 'b3')}${x.t2i.det !== undefined ? rk('t2i', 'det') : ''}${rk('i2t', 'e4')}${rk('i2t', 'b3')}${x.i2t.det !== undefined ? rk('i2t', 'det') : ''}${x.rare ? '<span class="chip warn">rare artist</span>' : ''}${x.topics ? '' : '<span class="chip">no topic labels</span>'}</div>
+    <div class="tags"><b>Error type</b><div class="tb">${TAGS.map(g => `<button data-tag="${esc(g)}" class="${t.tags.includes(g) ? 'on' : ''}">${esc(g)}</button>`).join('')}</div>
+    <textarea id="note" placeholder="Note (saved in this browser)">${esc(t.note)}</textarea></div></div></div>`;
+  const nsAll = x.sents.length + x.extra.length, words = x.desc.split(/\s+/).length;
+  let fq = '', cutShown = false;
+  x.sents.forEach((s, k) => {
+    if (s.in77 === false && !cutShown) { fq += '<span class="cut">B3 stops reading here (77 tokens)</span>'; cutShown = true; }
+    fq += `<span class="${s.in77 === false ? 'out' : ''}">${esc(s.t)}</span> `;
+  });
+  if (x.extra.length) fq += '<span class="cut">E4 stops reading here (16 sentences)</span>' + x.extra.map(s => `<span class="extra">${esc(s)}</span>`).join(' ');
+  h += `<h3>Full query (names masked) · ${words} words · ${nsAll} sentence${nsAll === 1 ? '' : 's'}</h3>
+    <div class="hint">Grey: past B3's 77-token limit, partly or wholly unread by B3 (tokenizer counts; unlabelled sentences inferred from their neighbours). Struck through: past E4's 16-sentence limit.</div>
+    <div class="fullq">${fq}</div>`;
+  h += `<h3>Sentence by sentence</h3>
+    <div class="hint">Topic from Bai et al. · weight = aggregator weight × number of sentences (1 = uniform) · view = E4's best-matching tile · rank = this sentence alone as a query (E4 / B3)</div>`;
+  x.sents.forEach((s, k) => {
+    const w = s.w == null ? null : Math.min(s.w / 3, 1);
+    h += `<div class="sent" data-view="${s.view ?? ''}" data-vdet="${s.view_det ?? ''}"><div><div class="ty ${s.type || 'none'}">${esc(s.type || 'no label')}</div></div>
+      <div class="nums">w ${s.w ?? '—'}${w == null ? '' : `<div class="wbar"><i style="width:${(100 * w).toFixed(0)}%"></i></div>`}${esc(viewName(s.view))}${s.cos != null ? ` <span class="cosv">cos ${s.cos.toFixed(2)}</span>` : ''}${s.view_det != null ? `<br><span style="color:var(--det)">det: ${esc(detName(x, s.view_det))}</span>` : ''}${s.r_e4 ? `<br>alone: <span class="${rcls(s.r_e4)}">#${s.r_e4}</span>${s.r_b3 ? ` / <span class="${rcls(s.r_b3)}">#${s.r_b3}</span>` : ''}` : ''}</div>
+      <div>${esc(s.t)}</div></div>`;
+  });
+  if (dir === 't2i') {
+    const top = x.t2i.e4_top;
+    h += `<h3>E4: paintings retrieved for this description</h3><div class="strip">${top.map((j, k) => cand(j, k + 1, j === i)).join('')}${top.includes(i) ? '' : cand(i, x.t2i.e4, true)}</div>`;
+    const tb = x.t2i.b3_top.slice(0, 3);
+    if (x.t2i.det_top) { const td = x.t2i.det_top; h += `<h3>E4-det: paintings retrieved for this description</h3><div class="strip">${td.map((j, k) => cand(j, k + 1, j === i)).join('')}${td.includes(i) ? '' : cand(i, x.t2i.det, true)}</div>`; }
+    h += `<h3>B3: top 3</h3><div class="strip">${tb.map((j, k) => cand(j, k + 1, j === i)).join('')}${tb.includes(i) ? '' : cand(i, x.t2i.b3, true)}</div>`;
+  } else {
+    h += `<h3>E4: descriptions retrieved for this painting</h3>`;
+    x.i2t.e4_top.forEach((j, k) => {
+      const y = D.items[j];
+      h += `<div class="dcand${j === i ? ' true' : ''}"><img loading="lazy" src="img/${esc(y.file)}" alt=""><div class="txt"><b>#${k + 1}</b> ${j === i ? '<span class="chip ok">true</span> ' : ''}${esc(y.title)} · ${esc(y.author)}<br>${esc(y.desc.slice(0, 420))}${y.desc.length > 420 ? '…' : ''}</div></div>`;
+    });
+    if (!x.i2t.e4_top.includes(i)) h += `<div class="meta">True description ranked #${x.i2t.e4}.</div>`;
+  }
+  $('#main').innerHTML = h; $('#main').scrollTop = 0;
+}
+function renderTagSum() {
+  const c = {}; let n = 0;
+  Object.values(store).forEach(v => { if (v.tags && v.tags.length) { n++; v.tags.forEach(g => c[g] = (c[g] || 0) + 1); } });
+  $('#tagsum').textContent = n ? `${n} tagged: ` + Object.entries(c).sort((a, b) => b[1] - a[1]).map(([g, k]) => `${g} ${k}`).join(' · ') : '';
+}
+const detName = (x, v) => v < 5 ? viewName(v) : `box ${v - 4} · ${x.boxes[v - 5]?.[4] ?? '?'}`;
+const detBox = (x, v) => { if (v < 5) return viewBox(v); const b = x.boxes[v - 5]; return b ? [b[0], b[1], b[2] - b[0], b[3] - b[1]] : null; };
+function place(el, r) {
+  if (!el) return;
+  if (!r) { el.style.display = 'none'; return; }
+  const [x0, y0, w, hh] = r;
+  Object.assign(el.style, {left: `${100 * x0}%`, top: `${100 * y0}%`, width: `${100 * w}%`, height: `${100 * hh}%`, display: 'block'});
+}
+function showBox(v, vd) {  // blue: E4's best grid tile; orange dashed: E4-det's best view (grid or detected box)
+  place($('#box'), v === '' || v == null ? null : viewBox(+v));
+  place($('#box2'), vd === '' || vd == null || !shown.length ? null : detBox(shown[cur].x, +vd));
+}
+$('#list').addEventListener('click', e => { const it = e.target.closest('.item'); if (it) { cur = +it.dataset.k; document.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.k === cur)); renderItem(); } });
+['#q', '#dir', '#case', '#ptype', '#sort', '#rare', '#untagged', '#showdet'].forEach(s => $(s).addEventListener('input', () => { cur = 0; renderList(); }));
+$('#main').addEventListener('mouseover', e => { const s = e.target.closest('.sent'); if (s) showBox(s.dataset.view, s.dataset.vdet); });
+$('#main').addEventListener('mouseout', e => { if (e.target.closest('.sent') && !e.relatedTarget?.closest?.('.sent')) showBox(null, null); });
+$('#main').addEventListener('click', e => {
+  const b = e.target.closest('button[data-tag]');
+  if (b) {
+    const f = shown[cur].x.file, t = tagsOf(f), g = b.dataset.tag;
+    t.tags = t.tags.includes(g) ? t.tags.filter(z => z !== g) : [...t.tags, g]; store[f] = t; save();
+    b.classList.toggle('on'); renderTagSum();
+    const it = document.querySelector('.item.sel .au'); if (it && t.tags.length && !it.querySelector('.tagged')) it.insertAdjacentHTML('beforeend', ' · <span class="tagged">tagged</span>');
+  }
+});
+$('#main').addEventListener('input', e => { if (e.target.id === 'note') { const f = shown[cur].x.file, t = tagsOf(f); t.note = e.target.value; store[f] = t; save(); } });
+document.addEventListener('click', e => {
+  if (e.target.matches('main img')) { $('#lb img').src = e.target.src; $('#lb div').textContent = e.target.dataset.cap || ''; $('#lb').style.display = 'flex'; }
+  else if (e.target.closest('#lb')) $('#lb').style.display = 'none';
+});
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input, select, textarea')) return;
+  if (e.key === 'Escape') $('#lb').style.display = 'none';
+  const d = (e.key === 'ArrowDown' || e.key === 'j') ? 1 : (e.key === 'ArrowUp' || e.key === 'k') ? -1 : 0;
+  if (d && shown.length) { e.preventDefault(); cur = (cur + d + shown.length) % shown.length; document.querySelectorAll('.item').forEach(n => n.classList.toggle('sel', +n.dataset.k === cur)); document.querySelector('.item.sel')?.scrollIntoView({block: 'nearest'}); renderItem(); }
+});
+$('#export').addEventListener('click', () => {
+  const rows = [['file', 'title', 'author', 'type', 'e4_t2i', 'b3_t2i', 'e4_i2t', 'b3_i2t', 'tags', 'note']];
+  D.items.forEach(x => { const t = store[x.file]; if (t && (t.tags.length || t.note)) rows.push([x.file, x.title, x.author, x.type, x.t2i.e4, x.t2i.b3, x.i2t.e4, x.i2t.b3, t.tags.join('; '), t.note]); });
+  const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'})); a.download = 'semart_error_tags.csv'; a.click();
+});
+renderList();
+</script>
+</body>
+</html>

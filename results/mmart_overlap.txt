@@ -1,0 +1,7 @@
+MMArt rows 74234 | date < 1900: 42.6% | median unified words 151
+SemArt train n=19244  artist in MMArt 38.2%  title match exact 17.3%  fuzzy(J>=0.6) 21.5%
+SemArt val   n= 1069  artist in MMArt 39.8%  title match exact 18.3%  fuzzy(J>=0.6) 23.4%
+SemArt test  n= 1069  artist in MMArt 38.2%  title match exact 17.3%  fuzzy(J>=0.6) 20.4%
+MMArt rows matching a SemArt val/test painting by title (J>=0.6): 879
+MMArt rows by any SemArt val/test artist: 27697 (37.3%)
+kept after title filter: 73355 (pre-1900: 30838) | after artist filter: 46537 (pre-1900: 12089)
