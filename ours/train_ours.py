@@ -155,6 +155,12 @@ p.add_argument(
 )
 p.add_argument("--nfolds", type=int, default=2)
 p.add_argument("--dump_k", type=int, default=64)
+p.add_argument(
+    "--eval_text",
+    default="",
+    help="query test: JSON {variant: [one text per test row, or null to keep it]}; needs --eval_ckpt; no training",
+)
+p.add_argument("--eval_ckpt", default="", help="best.pt of a run, for --eval_text")
 p.add_argument("--eval_sent", default="", help="sentence-level test: best.pt of a run; no training")
 p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
 a = p.parse_args()
@@ -165,7 +171,7 @@ assert not a.phrases or (
 assert not a.local or (a.text == "sent" and a.image == "tiles"), "--local needs --text sent --image tiles"
 od = f"{a.out}/seed{a.seed}"
 os.makedirs(od, exist_ok=True)
-if not (a.viz or a.dump or a.eval_sent):
+if not (a.viz or a.dump or a.eval_sent or a.eval_text):
     json.dump(vars(a), open(f"{od}/args.json", "w"), indent=1)
 dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 amp = dict(device_type="cuda", dtype=torch.bfloat16, enabled=dev == "cuda")
@@ -235,6 +241,15 @@ start = {
     )
     for s, t in TOK.items()
 }
+EVT = json.load(open(a.eval_text)) if a.eval_text else {}
+for name, L in EVT.items():  # --eval_text: test queries with replaced texts (raw text, names kept), same pipeline
+    assert len(L) == len(D["test"]), f"--eval_text {name}: {len(L)} texts for {len(D['test'])} test rows"
+    dv = D["test"].copy()
+    dv["DESCRIPTION"] = [o if t is None else t for t, o in zip(L, dv.DESCRIPTION.astype(str))]
+    TOK[f"ev_{name}"] = tokens(dv, False)
+    start[f"ev_{name}"] = torch.cat(
+        [torch.zeros(1, dtype=torch.long), torch.bincount(TOK[f"ev_{name}"][2], minlength=len(dv)).cumsum(0)]
+    )
 
 
 split_fn = sents_v2 if a.split == "v2" else sents
@@ -635,6 +650,20 @@ def evaluate(split, tkey):
         v, E, owner = text_side(tkey, idx)
         S.append(score(v, E, owner, U, VV).cpu())
     return torch.cat(S)
+
+
+if a.eval_text:  # text -> image ranks of every test query under each text variant, with a trained checkpoint
+    st = torch.load(a.eval_ckpt, map_location="cpu")
+    mods.load_state_dict(st["mods"], strict=False)
+    logit_scale.data = st["logit_scale"].to(dev)
+    out, rows = {"test_idx": list(range(len(D["test"])))}, []
+    for name in ["test_raw"] + [f"ev_{k}" for k in EVT]:
+        r = ranks(evaluate("test", name))
+        out[f"rank_{name}"] = r.tolist()
+        rows.append({"variant": name, **metrics(r), "rare R@1": metrics(r[rare])["R@1"]})
+    pd.DataFrame(out).to_csv(f"{od}/eval_text_ranks.csv", index=False)
+    print(pd.DataFrame(rows).round(1).to_string(index=False))
+    raise SystemExit
 
 
 def targets(idx):  # metadata soft targets for batch idx (losses.soft_targets); identity when --eps 0
