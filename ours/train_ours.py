@@ -39,6 +39,8 @@
 #                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
 # --dino dir       fuse frozen DINOv2 features of the same 21 views (cache_tiles.py --backbone dinov2: dino_<split>.pt)
 #                   into the tile Transformer: each view token gets Linear(1024->d) of its DINOv2 CLS added to its input.
+# --add_rewrite t prepend an LLM rewrite of each description (caption style, the LLM saw the text only) as its first
+#                   sentence, in every split; t is a path template with {split}, e.g. rewrites/rewrite_{split}_7b.json.
 # --aux_text f    distillation from LLM rewrites (training only): f is a JSON list, one caption-style rewrite of what is
 #                   visible per training row (no image seen). Each rewrite is encoded once by the frozen CLIP text tower;
 #                   an extra symmetric InfoNCE (weight --aux_w, temperature --aux_tau) pulls the model's embedding of the
@@ -164,6 +166,7 @@ p.add_argument(
     default="",
     help="query test: JSON {variant: [one text per test row, or null to keep it]}; needs --eval_ckpt; no training",
 )
+p.add_argument("--add_rewrite", default="", help="path template with {split}: JSON list of rewrites per split")
 p.add_argument("--aux_text", default="", help="JSON list of rewrites of the training descriptions (distillation)")
 p.add_argument("--aux_w", type=float, default=1.0, help="--aux_text loss weight")
 p.add_argument("--aux_tau", type=float, default=0.05, help="--aux_text loss temperature")
@@ -186,6 +189,11 @@ torch.manual_seed(a.seed)
 np.random.seed(a.seed)
 rd = lambda s: pd.read_csv(f"{a.data}/semart_{s}.csv", sep="\t", encoding="latin1")
 D = {s: rd(s) for s in ["train", "val", "test"]}
+if a.add_rewrite:  # rewrite first, as --add_title does with the title; rewrites carry no artist names
+    for s_, d in D.items():
+        _rw = json.load(open(a.add_rewrite.format(split=s_)))
+        assert len(_rw) == len(d), f"--add_rewrite {s_}: {len(_rw)} rewrites for {len(d)} rows"
+        d["DESCRIPTION"] = [str(r).strip().rstrip(".") + ". " + str(o) for r, o in zip(_rw, d.DESCRIPTION.astype(str))]
 if a.aux_text:  # carried as a column so that --limit, --frac and --fold subset it with the training rows
     _rw = json.load(open(a.aux_text))
     assert len(_rw) == len(D["train"]), f"--aux_text: {len(_rw)} rewrites for {len(D['train'])} training rows"
