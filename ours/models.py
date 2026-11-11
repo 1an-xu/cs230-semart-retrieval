@@ -67,9 +67,14 @@ class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024 (21
     # Grid views (global, 2x2, 4x4; the first n_grid of them) get learned position and scale embeddings. Optional
     # region views (detected boxes, ours/detect_regions.py) get an embedding of their box (x1, y1, x2, y2) and a
     # region-type embedding instead, and may be missing: `valid` masks them out of attention.
-    def __init__(s, d, ffn, e=768, n_grid=21, n_reg=0):
+    # ed > 0 (--dino): each grid view also carries a frozen DINOv2 feature (ed-d), projected by its own Linear and
+    # added to the view's input token; the residual stays in CLIP space, so DINOv2 enters only through the output
+    # layers (zero-initialised: training still starts from frozen CLIP).
+    def __init__(s, d, ffn, e=768, n_grid=21, n_reg=0, ed=0):
         super().__init__()
         s.n_grid = n_grid
+        if ed:
+            s.dinp = nn.Linear(ed, d)
         s.inp, s.out = nn.Linear(e, d), nn.Linear(d, e)
         nn.init.zeros_(s.out.weight)
         nn.init.zeros_(s.out.bias)
@@ -87,11 +92,14 @@ class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024 (21
         if n_reg:
             s.box, s.reg = nn.Linear(4, d), nn.Parameter(torch.randn(1, 1, d) * 0.02)
 
-    def forward(s, x, drop=0.0, valid=None, boxes=None):
-        # x [B, n_grid + n_reg, 768] normalised views, valid [B, n_views] (False = no box), boxes [B, n_reg, 4]
-        # -> painting [B, 768], views [B, n_views, 768]
+    def forward(s, x, drop=0.0, valid=None, boxes=None, xd=None):
+        # x [B, n_grid + n_reg, 768] normalised views, valid [B, n_views] (False = no box), boxes [B, n_reg, 4],
+        # xd [B, n_grid, ed] normalised DINOv2 views (--dino) -> painting [B, 768], views [B, n_views, 768]
         g = s.n_grid
-        t = [s.cls.expand(len(x), -1, -1), s.inp(x[:, :g]) + s.pos + s.scale[s.sid]]
+        h = s.inp(x[:, :g]) + s.pos + s.scale[s.sid]
+        if xd is not None:
+            h = h + s.dinp(xd)
+        t = [s.cls.expand(len(x), -1, -1), h]
         if x.shape[1] > g:
             t.append(s.inp(x[:, g:]) + s.box(boxes) + s.reg)
         z = torch.cat(t, 1)

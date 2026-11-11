@@ -37,6 +37,8 @@
 # --coarse         grid views limited to the global view + 2x2 (the 4x4 tiles are dropped)
 # --regions dir    global + 2x2 + up to 10 detected boxes per painting (ours/detect_regions.py, cache_regions.py);
 #                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
+# --dino dir       fuse frozen DINOv2 features of the same 21 views (cache_tiles.py --backbone dinov2: dino_<split>.pt)
+#                   into the tile Transformer: each view token gets Linear(1024->d) of its DINOv2 CLS added to its input.
 # Loss: metadata soft-target contrastive loss (proposal Loss section); --eps 0 is symmetric InfoNCE.
 #   m_ij = sum_f alpha_f [f_i = f_j] over author, school, timeframe, type; q_ij ~ [i = j] + eps m_ij [i != j].
 # Eval as ft_retrieval.py: R@1/5/10 and MedR both directions over the split, pessimistic ties; epoch chosen on val rsum
@@ -129,6 +131,7 @@ p.add_argument(
 p.add_argument(
     "--tile_arch", choices=["transformer", "pool"], default="transformer", help="--image tiles module"
 )
+p.add_argument("--dino", default="", help="dir with dino_<split>.pt (cache_tiles.py --backbone dinov2)")
 p.add_argument(
     "--regions", default="", help="dir with regions_<split>.pt (ours/cache_regions.py): global + 2x2 + boxes"
 )
@@ -175,6 +178,13 @@ if a.add_title:  # the painting's title as the description's first sentence, as 
         d["DESCRIPTION"] = d.TITLE.astype(str).str.strip().str.rstrip(".") + ". " + d.DESCRIPTION.astype(str)
 n_grid = 5 if (a.coarse or a.regions) else 21  # views kept from the grid cache: global + 2x2 (+ 4x4)
 X = {s: torch.load(f"{a.feats}/tiles_{s}.pt")[:, :n_grid].float() for s in D}
+CE = X["train"].shape[-1]  # CLIP feature size; with --dino the DINOv2 features follow it on the last axis of X
+if a.dino:  # carried inside X so that --limit, --frac and --fold subset both caches alike
+    assert (
+        not a.regions and a.image == "tiles" and a.tile_arch == "transformer"
+    ), "--dino: grid tile Transformer only"
+    # both caches are fp16 on disk: kept fp16 in memory (lossless; image_side upcasts), as two runs share 16 GB RAM
+    X = {s: torch.cat([X[s].half(), torch.load(f"{a.dino}/dino_{s}.pt")[:, :n_grid].half()], -1) for s in D}
 VM = BX = None  # with --regions: which views exist (boxes vary per painting) and the boxes
 if a.regions:
     Rg = {s: torch.load(f"{a.regions}/regions_{s}.pt") for s in D}
@@ -281,7 +291,9 @@ if a.image == "tiles":
     mods["tiles"] = (
         TilePool(n_views=X["train"].shape[1])
         if a.tile_arch == "pool"
-        else TileTransformer(a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid)
+        else TileTransformer(
+            a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid, ed=X["train"].shape[-1] - CE
+        )
     )
 if a.local:
     mods["head"] = Head(n_views=X["train"].shape[1] if a.view_bias else 0)
@@ -361,6 +373,7 @@ def views(
 def image_side(
     x, drop=0.0, g=None, vm=None, bx=None
 ):  # x [B, n_views, 768] -> painting embedding [B, 768], views [B, n_views, 768]; g replaces the cached global view
+    x, xd = x[..., :CE], (nrm(x[..., CE:].to(dev)) if a.dino else None)
     x = nrm(x.to(dev))
     if g is not None:
         x = torch.cat([g[:, None], x[:, 1:]], 1)
@@ -368,7 +381,8 @@ def image_side(
         return x[:, 0], x
     vm = None if vm is None else vm.to(dev)
     with torch.autocast(**amp):
-        u, V = mods["tiles"](x, drop, vm, None if bx is None else bx.to(dev))
+        kw = {"xd": xd} if a.dino else {}  # TilePool takes no DINOv2 input
+        u, V = mods["tiles"](x, drop, vm, None if bx is None else bx.to(dev), **kw)
     if vm is not None:  # missing boxes repeat the global view: a duplicate never changes a max over views
         V = torch.where(vm[..., None], V, V[:, :1])
     return nrm(u), V.float()

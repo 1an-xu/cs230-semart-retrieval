@@ -3,11 +3,14 @@
 # centre-cropped to 224, as the CLIP processor and our attribution pipeline. Feature = visual_projection(pooler_output),
 # 768-d, not normalised, stored fp16. Reads the original images.
 # Output <out>/tiles_<split>.pt: tensor [N, 21, 768] in CSV row order. Usage: cache_tiles.py --data <dir> --out <dir>
+# --backbone dinov2: the same 21 views through frozen DINOv2 ViT-L/14 (facebook/dinov2-large, ImageNet normalisation),
+#   feature = pooler_output (layer-normed CLS), 1024-d, fp16, written to <out>/dino_<split>.pt (train_ours.py --dino).
 import argparse
 import os
 import time
 import pandas as pd
 import torch
+import torch.nn as nn
 from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = None
@@ -21,10 +24,15 @@ p.add_argument("--out", required=True)
 p.add_argument("--bs", type=int, default=16, help="paintings per batch (x21 views)")
 p.add_argument("--workers", type=int, default=4)
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
+p.add_argument("--backbone", choices=["clip", "dinov2"], default="clip")
 a = p.parse_args()
 os.makedirs(a.out, exist_ok=True)
 dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
-MEAN, STD = (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)
+MEAN, STD = (
+    ((0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711))
+    if a.backbone == "clip"
+    else ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
+)
 tf = T.Compose(
     [
         T.Resize(224, interpolation=T.InterpolationMode.BICUBIC),
@@ -62,12 +70,18 @@ class DS(Dataset):
         return views(im.convert("RGB"))
 
 
-clip = CLIPModel.from_pretrained("openai/clip-vit-large-patch14")
-m, proj = clip.vision_model.to(dev).eval(), clip.visual_projection.to(dev).eval()
-del clip
+if a.backbone == "clip":
+    clip = CLIPModel.from_pretrained("openai/clip-vit-large-patch14")
+    m, proj = clip.vision_model.to(dev).eval(), clip.visual_projection.to(dev).eval()
+    del clip
+else:
+    from transformers import AutoModel
+
+    m, proj = AutoModel.from_pretrained("facebook/dinov2-large").to(dev).eval(), nn.Identity()
+name = "tiles" if a.backbone == "clip" else "dino"
 amp = dict(device_type="cuda", dtype=torch.bfloat16, enabled=dev == "cuda")
 for split in ["train", "val", "test"]:
-    ck = f"{a.out}/tiles_{split}.pt"
+    ck = f"{a.out}/{name}_{split}.pt"
     if os.path.exists(ck):
         print(split, "cached")
         continue
@@ -87,4 +101,4 @@ for split in ["train", "val", "test"]:
     torch.save(E, ck + ".part")
     os.replace(ck + ".part", ck)
     print(split, tuple(E.shape), flush=True)
-open(f"{a.out}/DONE", "w").write("ok")
+open(f"{a.out}/DONE" if a.backbone == "clip" else f"{a.out}/DONE_dino", "w").write("ok")
