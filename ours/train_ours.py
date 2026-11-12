@@ -133,7 +133,9 @@ p.add_argument(
     "--hard_key", default="", help="hard-negative batches by this field, e.g. author or school+timeframe"
 )
 p.add_argument("--hard_chunk", type=int, default=4)
-p.add_argument("--mine", type=int, default=0, help="model-mined hard negatives: neighbours per text (0 = off)")
+p.add_argument(
+    "--mine", type=int, default=0, help="model-mined hard negatives: neighbours per text (0 = off)"
+)
 p.add_argument("--mine_frac", type=float, default=1.0, help="--mine: share of paintings in mined groups")
 p.add_argument("--mine_sample", action="store_true", help="--mine: neighbours drawn at random from the k")
 p.add_argument("--mine_strict", action="store_true", help="--mine: stricter false-negative filter")
@@ -180,8 +182,12 @@ p.add_argument(
     default="",
     help="query test: JSON {variant: [one text per test row, or null to keep it]}; needs --eval_ckpt; no training",
 )
-p.add_argument("--add_rewrite", default="", help="path template with {split}: JSON list of rewrites per split")
-p.add_argument("--aux_text", default="", help="JSON list of rewrites of the training descriptions (distillation)")
+p.add_argument(
+    "--add_rewrite", default="", help="path template with {split}: JSON list of rewrites per split"
+)
+p.add_argument(
+    "--aux_text", default="", help="JSON list of rewrites of the training descriptions (distillation)"
+)
 p.add_argument("--aux_w", type=float, default=1.0, help="--aux_text loss weight")
 p.add_argument("--aux_tau", type=float, default=0.05, help="--aux_text loss temperature")
 p.add_argument("--eval_ckpt", default="", help="best.pt of a run, for --eval_text")
@@ -207,7 +213,9 @@ if a.add_rewrite:  # rewrite first, as --add_title does with the title; rewrites
     for s_, d in D.items():
         _rw = json.load(open(a.add_rewrite.format(split=s_)))
         assert len(_rw) == len(d), f"--add_rewrite {s_}: {len(_rw)} rewrites for {len(d)} rows"
-        d["DESCRIPTION"] = [str(r).strip().rstrip(".") + ". " + str(o) for r, o in zip(_rw, d.DESCRIPTION.astype(str))]
+        d["DESCRIPTION"] = [
+            str(r).strip().rstrip(".") + ". " + str(o) for r, o in zip(_rw, d.DESCRIPTION.astype(str))
+        ]
 if a.aux_text:  # carried as a column so that --limit, --frac and --fold subset it with the training rows
     _rw = json.load(open(a.aux_text))
     assert len(_rw) == len(D["train"]), f"--aux_text: {len(_rw)} rewrites for {len(D['train'])} training rows"
@@ -217,7 +225,9 @@ if a.add_title:  # the painting's title as the description's first sentence, as 
         d["DESCRIPTION"] = d.TITLE.astype(str).str.strip().str.rstrip(".") + ". " + d.DESCRIPTION.astype(str)
 n_grid = 5 if (a.coarse or a.regions) else 21  # views kept from the grid cache: global + 2x2 (+ 4x4)
 X = {s: torch.load(f"{a.feats}/tiles_{s}.pt")[:, :n_grid].float() for s in D}
-CE = X["train"].shape[-1]  # CLIP feature size; with --dino the DINOv2 features follow it on the last axis of X
+CE = X["train"].shape[
+    -1
+]  # CLIP feature size; with --dino the DINOv2 features follow it on the last axis of X
 if a.dino:  # carried inside X so that --limit, --frac and --fold subset both caches alike
     assert (
         not a.regions and a.image == "tiles" and a.tile_arch == "transformer"
@@ -275,7 +285,10 @@ start = {
     for s, t in TOK.items()
 }
 EVT = json.load(open(a.eval_text)) if a.eval_text else {}
-for name, L in EVT.items():  # --eval_text: test queries with replaced texts (raw text, names kept), same pipeline
+for (
+    name,
+    L,
+) in EVT.items():  # --eval_text: test queries with replaced texts (raw text, names kept), same pipeline
     assert len(L) == len(D["test"]), f"--eval_text {name}: {len(L)} texts for {len(D['test'])} test rows"
     dv = D["test"].copy()
     dv["DESCRIPTION"] = [o if t is None else t for t, o in zip(L, dv.DESCRIPTION.astype(str))]
@@ -356,14 +369,20 @@ if a.img_lora:
     mods["vis"], mods["vproj"] = vm.vision_model, vm.visual_projection
 mods = mods.to(dev)
 AUXT = None
-if a.aux_text:  # targets from the frozen text tower (the LoRA B matrices are still zero here, so this is frozen CLIP)
+if (
+    a.aux_text
+):  # targets from the frozen text tower (the LoRA B matrices are still zero here, so this is frozen CLIP)
     with torch.no_grad():
         _L = D["train"].REWRITE.tolist()
         _T = []
         for i in range(0, len(_L), 256):
             b = tok(_L[i : i + 256], padding=True, truncation=True, max_length=77, return_tensors="pt")
             with torch.autocast(**amp):
-                e = tproj(txt(input_ids=b["input_ids"].to(dev), attention_mask=b["attention_mask"].to(dev)).pooler_output)
+                e = tproj(
+                    txt(
+                        input_ids=b["input_ids"].to(dev), attention_mask=b["attention_mask"].to(dev)
+                    ).pooler_output
+                )
             _T.append(F.normalize(e.float(), dim=-1))
         AUXT = torch.cat(_T)
     print("aux targets", tuple(AUXT.shape), flush=True)
@@ -743,7 +762,11 @@ NB = None  # --mine: [ntr, k] neighbour indices of each training text, refreshed
 _wk = (D["train"].AUTHOR.astype(str) + "|" + D["train"].TITLE.astype(str).str.lower().str.strip()).to_numpy()
 _wat = (D["train"].AUTHOR.astype(str) + "|" + D["train"].TYPE.astype(str)).to_numpy()
 _tw = [
-    {w for w in re.findall(r"[a-z]+", str(t).lower()) if len(w) > 2 and w not in ("the", "and", "with", "from")}
+    {
+        w
+        for w in re.findall(r"[a-z]+", str(t).lower())
+        if len(w) > 2 and w not in ("the", "and", "with", "from")
+    }
     for t in D["train"].TITLE
 ]
 
@@ -839,7 +862,9 @@ for ep in range(1, a.epochs + 1):
         lg = logit_scale.exp().clamp(max=a.max_scale) * score(v, E, owner, u, V).T  # images x texts
         Q = targets(idx)
         loss = hn_infonce(lg, a.hn_beta) if a.hn_beta > 0 else soft_target_infonce(lg, Q)
-        if AUXT is not None:  # distillation: description embedding -> its own rewrite, against the batch's others
+        if (
+            AUXT is not None
+        ):  # distillation: description embedding -> its own rewrite, against the batch's others
             loss = loss + a.aux_w * infonce((v @ AUXT[idx.to(dev)].T) / a.aux_tau)
         if a.local_loss > 0:  # auxiliary loss on the local (sentence-tile) score alone
             loss = loss + a.local_loss * infonce(logit_scale.exp().clamp(max=a.max_scale) * score.last_local)

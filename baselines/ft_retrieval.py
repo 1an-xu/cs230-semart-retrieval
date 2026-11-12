@@ -37,7 +37,9 @@ p.add_argument("--tok", default="", help="local CLIP tokenizer dir (vocab.json, 
 p.add_argument("--workers", type=int, default=4)
 p.add_argument("--limit", type=int, default=0, help="smoke test: rows per split")
 p.add_argument("--add_title", action="store_true", help="prepend the painting title to every description")
-p.add_argument("--add_rewrite", default="", help="path template with {split}: JSON list of rewrites per split")
+p.add_argument(
+    "--add_rewrite", default="", help="path template with {split}: JSON list of rewrites per split"
+)
 p.add_argument("--keep_names", action="store_true", help="train/val on raw text (names kept)")
 p.add_argument(
     "--eval_sent", default="", help="sentence-level test: best.pt of a run, or 'frozen' for B1; no training"
@@ -62,7 +64,9 @@ if a.add_rewrite:  # rewrite first; with --add_title the title then comes before
     for s_, d in D.items():
         _rw = json.load(open(a.add_rewrite.format(split=s_)))
         assert len(_rw) == len(d), f"--add_rewrite {s_}: {len(_rw)} rewrites for {len(d)} rows"
-        d["DESCRIPTION"] = [str(r).strip().rstrip(".") + ". " + str(o) for r, o in zip(_rw, d.DESCRIPTION.astype(str))]
+        d["DESCRIPTION"] = [
+            str(r).strip().rstrip(".") + ". " + str(o) for r, o in zip(_rw, d.DESCRIPTION.astype(str))
+        ]
 if a.add_title:  # the painting's title as the description's first sentence, as the SemArt paper's text input
     for d in D.values():
         d["DESCRIPTION"] = d.TITLE.astype(str).str.strip().str.rstrip(".") + ". " + d.DESCRIPTION.astype(str)
