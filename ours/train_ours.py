@@ -19,6 +19,10 @@
 #                   neighbours; batches are built from groups of --hard_chunk paintings (an anchor plus its first unused
 #                   neighbours), each painting once per epoch. Neighbours with the same author and title as the anchor
 #                   (versions of one work) are skipped, as they are not true negatives.
+#   --mine_frac f   share of the epoch's paintings placed in mined groups; the rest are filled in random order (1 = all)
+#   --mine_sample   draw each group's neighbours at random from the anchor's k, instead of taking the closest first
+#   --mine_strict   also skip neighbours by the same author of the same type, and neighbours whose title shares at
+#                   least half of its words with the anchor's (copies and versions with reworded titles)
 # --hard_key f    metadata hard negatives: each batch is made of chunks of --hard_chunk paintings sharing field(s) f
 #                   ('author', or 'school+timeframe'), so look-alike paintings meet in the same batch; 1 epoch = 1 pass.
 # --local_loss l  auxiliary symmetric InfoNCE on the local (sentence-tile) score alone, weight l: the head otherwise only
@@ -62,6 +66,7 @@
 import argparse
 import os
 import json
+import re
 import time
 import math
 import numpy as np
@@ -129,6 +134,9 @@ p.add_argument(
 )
 p.add_argument("--hard_chunk", type=int, default=4)
 p.add_argument("--mine", type=int, default=0, help="model-mined hard negatives: neighbours per text (0 = off)")
+p.add_argument("--mine_frac", type=float, default=1.0, help="--mine: share of paintings in mined groups")
+p.add_argument("--mine_sample", action="store_true", help="--mine: neighbours drawn at random from the k")
+p.add_argument("--mine_strict", action="store_true", help="--mine: stricter false-negative filter")
 p.add_argument("--local_loss", type=float, default=0.0)
 p.add_argument(
     "--view_bias", action="store_true", help="matching head: learned per-view offset before the max"
@@ -733,6 +741,11 @@ if a.hard_key:
 
 NB = None  # --mine: [ntr, k] neighbour indices of each training text, refreshed every epoch
 _wk = (D["train"].AUTHOR.astype(str) + "|" + D["train"].TITLE.astype(str).str.lower().str.strip()).to_numpy()
+_wat = (D["train"].AUTHOR.astype(str) + "|" + D["train"].TYPE.astype(str)).to_numpy()
+_tw = [
+    {w for w in re.findall(r"[a-z]+", str(t).lower()) if len(w) > 2 and w not in ("the", "and", "with", "from")}
+    for t in D["train"].TITLE
+]
 
 
 @torch.no_grad()
@@ -748,6 +761,13 @@ def mine_neighbours():  # current model, global score only (cached global view; 
         out.append(S.topk(a.mine + 8, 1).indices.cpu())
     T = torch.cat(out).numpy()
     keep = _wk[T] != _wk[:, None]  # drop versions of the same work
+    if a.mine_strict:  # same author and type, or titles sharing at least half of their words
+        keep &= _wat[T] != _wat[:, None]
+        for i in range(ntr):
+            ti = _tw[i]
+            for c in range(T.shape[1]):
+                if keep[i, c] and ti and len(ti & _tw[T[i, c]]) >= 0.5 * min(len(ti), len(_tw[T[i, c]])):
+                    keep[i, c] = False
     NBk = np.full((ntr, a.mine), -1)
     for i in range(ntr):
         c = T[i][keep[i]][: a.mine]
@@ -763,7 +783,14 @@ def epoch_batches():  # list of nb index tensors; with --hard_key, chunks of har
         for i in np.random.permutation(ntr):
             if used[i]:
                 continue
-            g = [i] + [j for j in NB[i] if j >= 0 and not used[j]][: a.hard_chunk - 1]
+            if used.mean() >= a.mine_frac:  # the rest of the epoch in random order, one painting per "group"
+                ch.append(np.array([i]))
+                used[i] = True
+                continue
+            cand = [j for j in NB[i] if j >= 0 and not used[j]]
+            if a.mine_sample:
+                cand = list(np.random.permutation(cand))
+            g = [i] + cand[: a.hard_chunk - 1]
             used[g] = True
             ch.append(np.array(g))
         perm = torch.from_numpy(np.concatenate([ch[k] for k in np.random.permutation(len(ch))]))
