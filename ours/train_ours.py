@@ -14,6 +14,11 @@
 #                   (1 - w) cos(global) + w local, w = sigmoid(learned), starting at 0.12.
 # --img_lora      rank-16 LoRA on q/v of the 24 CLIP image layers, applied to the global view only: the global view is
 #                   encoded live from --images (train: RandomResizedCrop 224, scale 0.5-1, as B3), the 20 tiles stay cached.
+# --mine k        model-mined hard negatives: at the start of every epoch the current model scores all training texts
+#                   against all training paintings (global score), and each text's top k confusions become its
+#                   neighbours; batches are built from groups of --hard_chunk paintings (an anchor plus its first unused
+#                   neighbours), each painting once per epoch. Neighbours with the same author and title as the anchor
+#                   (versions of one work) are skipped, as they are not true negatives.
 # --hard_key f    metadata hard negatives: each batch is made of chunks of --hard_chunk paintings sharing field(s) f
 #                   ('author', or 'school+timeframe'), so look-alike paintings meet in the same batch; 1 epoch = 1 pass.
 # --local_loss l  auxiliary symmetric InfoNCE on the local (sentence-tile) score alone, weight l: the head otherwise only
@@ -123,6 +128,7 @@ p.add_argument(
     "--hard_key", default="", help="hard-negative batches by this field, e.g. author or school+timeframe"
 )
 p.add_argument("--hard_chunk", type=int, default=4)
+p.add_argument("--mine", type=int, default=0, help="model-mined hard negatives: neighbours per text (0 = off)")
 p.add_argument("--local_loss", type=float, default=0.0)
 p.add_argument(
     "--view_bias", action="store_true", help="matching head: learned per-view offset before the max"
@@ -725,7 +731,43 @@ if a.hard_key:
     )[0]
 
 
+NB = None  # --mine: [ntr, k] neighbour indices of each training text, refreshed every epoch
+_wk = (D["train"].AUTHOR.astype(str) + "|" + D["train"].TITLE.astype(str).str.lower().str.strip()).to_numpy()
+
+
+@torch.no_grad()
+def mine_neighbours():  # current model, global score only (cached global view; fast) -> [ntr, k] confusions
+    mods.eval()
+    U = torch.cat([image_side(**views("train", slice(i, i + 256)))[0] for i in range(0, ntr, 256)])
+    out = []
+    for i in range(0, ntr, 512):
+        idx = torch.arange(i, min(ntr, i + 512))
+        v = text_side("train", idx)[0]
+        S = (v @ U.T).float()
+        S[torch.arange(len(idx)), idx.to(dev)] = -1e9  # not the painting itself
+        out.append(S.topk(a.mine + 8, 1).indices.cpu())
+    T = torch.cat(out).numpy()
+    keep = _wk[T] != _wk[:, None]  # drop versions of the same work
+    NBk = np.full((ntr, a.mine), -1)
+    for i in range(ntr):
+        c = T[i][keep[i]][: a.mine]
+        NBk[i, : len(c)] = c
+    mods.train()
+    return NBk
+
+
 def epoch_batches():  # list of nb index tensors; with --hard_key, chunks of hard_chunk same-key paintings, chunks shuffled
+    if NB is not None:  # anchors in random order, each with its first unused neighbours; every painting once
+        used = np.zeros(ntr, dtype=bool)
+        ch = []
+        for i in np.random.permutation(ntr):
+            if used[i]:
+                continue
+            g = [i] + [j for j in NB[i] if j >= 0 and not used[j]][: a.hard_chunk - 1]
+            used[g] = True
+            ch.append(np.array(g))
+        perm = torch.from_numpy(np.concatenate([ch[k] for k in np.random.permutation(len(ch))]))
+        return [perm[b * a.bs : (b + 1) * a.bs] for b in range(nb)] if ntr >= a.bs else [perm]
     if hard is None:
         perm = torch.randperm(ntr)
     else:
@@ -755,6 +797,8 @@ torch.save(trainable_state(), f"{od}/best.pt")
 for ep in range(1, a.epochs + 1):
     mods.train()
     tot, diag, same = 0, 0, 0
+    if a.mine:
+        NB = mine_neighbours()
     B = epoch_batches()
     it_ = (
         DataLoader(Pix("train", train_tf), batch_sampler=B, num_workers=a.workers)
