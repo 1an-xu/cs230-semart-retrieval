@@ -14,6 +14,15 @@
 #                   (1 - w) cos(global) + w local, w = sigmoid(learned), starting at 0.12.
 # --img_lora      rank-16 LoRA on q/v of the 24 CLIP image layers, applied to the global view only: the global view is
 #                   encoded live from --images (train: RandomResizedCrop 224, scale 0.5-1, as B3), the 20 tiles stay cached.
+# --mine k        model-mined hard negatives: at the start of every epoch the current model scores all training texts
+#                   against all training paintings (global score), and each text's top k confusions become its
+#                   neighbours; batches are built from groups of --hard_chunk paintings (an anchor plus its first unused
+#                   neighbours), each painting once per epoch. Neighbours with the same author and title as the anchor
+#                   (versions of one work) are skipped, as they are not true negatives.
+#   --mine_frac f   share of the epoch's paintings placed in mined groups; the rest are filled in random order (1 = all)
+#   --mine_sample   draw each group's neighbours at random from the anchor's k, instead of taking the closest first
+#   --mine_strict   also skip neighbours by the same author of the same type, and neighbours whose title shares at
+#                   least half of its words with the anchor's (copies and versions with reworded titles)
 # --hard_key f    metadata hard negatives: each batch is made of chunks of --hard_chunk paintings sharing field(s) f
 #                   ('author', or 'school+timeframe'), so look-alike paintings meet in the same batch; 1 epoch = 1 pass.
 # --local_loss l  auxiliary symmetric InfoNCE on the local (sentence-tile) score alone, weight l: the head otherwise only
@@ -37,6 +46,14 @@
 # --coarse         grid views limited to the global view + 2x2 (the 4x4 tiles are dropped)
 # --regions dir    global + 2x2 + up to 10 detected boxes per painting (ours/detect_regions.py, cache_regions.py);
 #                   boxes get a box-coordinate embedding instead of a grid position, missing boxes are masked.
+# --dino dir       fuse frozen DINOv2 features of the same 21 views (cache_tiles.py --backbone dinov2: dino_<split>.pt)
+#                   into the tile Transformer: each view token gets Linear(1024->d) of its DINOv2 CLS added to its input.
+# --add_rewrite t prepend an LLM rewrite of each description (caption style, the LLM saw the text only) as its first
+#                   sentence, in every split; t is a path template with {split}, e.g. rewrites/rewrite_{split}_7b.json.
+# --aux_text f    distillation from LLM rewrites (training only): f is a JSON list, one caption-style rewrite of what is
+#                   visible per training row (no image seen). Each rewrite is encoded once by the frozen CLIP text tower;
+#                   an extra symmetric InfoNCE (weight --aux_w, temperature --aux_tau) pulls the model's embedding of the
+#                   original description towards its own rewrite and away from the batch's other rewrites. Test unchanged.
 # Loss: metadata soft-target contrastive loss (proposal Loss section); --eps 0 is symmetric InfoNCE.
 #   m_ij = sum_f alpha_f [f_i = f_j] over author, school, timeframe, type; q_ij ~ [i = j] + eps m_ij [i != j].
 # Eval as ft_retrieval.py: R@1/5/10 and MedR both directions over the split, pessimistic ties; epoch chosen on val rsum
@@ -49,6 +66,7 @@
 import argparse
 import os
 import json
+import re
 import time
 import math
 import numpy as np
@@ -115,6 +133,12 @@ p.add_argument(
     "--hard_key", default="", help="hard-negative batches by this field, e.g. author or school+timeframe"
 )
 p.add_argument("--hard_chunk", type=int, default=4)
+p.add_argument(
+    "--mine", type=int, default=0, help="model-mined hard negatives: neighbours per text (0 = off)"
+)
+p.add_argument("--mine_frac", type=float, default=1.0, help="--mine: share of paintings in mined groups")
+p.add_argument("--mine_sample", action="store_true", help="--mine: neighbours drawn at random from the k")
+p.add_argument("--mine_strict", action="store_true", help="--mine: stricter false-negative filter")
 p.add_argument("--local_loss", type=float, default=0.0)
 p.add_argument(
     "--view_bias", action="store_true", help="matching head: learned per-view offset before the max"
@@ -129,6 +153,7 @@ p.add_argument(
 p.add_argument(
     "--tile_arch", choices=["transformer", "pool"], default="transformer", help="--image tiles module"
 )
+p.add_argument("--dino", default="", help="dir with dino_<split>.pt (cache_tiles.py --backbone dinov2)")
 p.add_argument(
     "--regions", default="", help="dir with regions_<split>.pt (ours/cache_regions.py): global + 2x2 + boxes"
 )
@@ -152,6 +177,20 @@ p.add_argument(
 )
 p.add_argument("--nfolds", type=int, default=2)
 p.add_argument("--dump_k", type=int, default=64)
+p.add_argument(
+    "--eval_text",
+    default="",
+    help="query test: JSON {variant: [one text per test row, or null to keep it]}; needs --eval_ckpt; no training",
+)
+p.add_argument(
+    "--add_rewrite", default="", help="path template with {split}: JSON list of rewrites per split"
+)
+p.add_argument(
+    "--aux_text", default="", help="JSON list of rewrites of the training descriptions (distillation)"
+)
+p.add_argument("--aux_w", type=float, default=1.0, help="--aux_text loss weight")
+p.add_argument("--aux_tau", type=float, default=0.05, help="--aux_text loss temperature")
+p.add_argument("--eval_ckpt", default="", help="best.pt of a run, for --eval_text")
 p.add_argument("--eval_sent", default="", help="sentence-level test: best.pt of a run; no training")
 p.add_argument("--sent_queries", default="", help="queries from tools/sentence_queries.py")
 a = p.parse_args()
@@ -162,7 +201,7 @@ assert not a.phrases or (
 assert not a.local or (a.text == "sent" and a.image == "tiles"), "--local needs --text sent --image tiles"
 od = f"{a.out}/seed{a.seed}"
 os.makedirs(od, exist_ok=True)
-if not (a.viz or a.dump or a.eval_sent):
+if not (a.viz or a.dump or a.eval_sent or a.eval_text):
     json.dump(vars(a), open(f"{od}/args.json", "w"), indent=1)
 dev = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 amp = dict(device_type="cuda", dtype=torch.bfloat16, enabled=dev == "cuda")
@@ -170,11 +209,31 @@ torch.manual_seed(a.seed)
 np.random.seed(a.seed)
 rd = lambda s: pd.read_csv(f"{a.data}/semart_{s}.csv", sep="\t", encoding="latin1")
 D = {s: rd(s) for s in ["train", "val", "test"]}
+if a.add_rewrite:  # rewrite first, as --add_title does with the title; rewrites carry no artist names
+    for s_, d in D.items():
+        _rw = json.load(open(a.add_rewrite.format(split=s_)))
+        assert len(_rw) == len(d), f"--add_rewrite {s_}: {len(_rw)} rewrites for {len(d)} rows"
+        d["DESCRIPTION"] = [
+            str(r).strip().rstrip(".") + ". " + str(o) for r, o in zip(_rw, d.DESCRIPTION.astype(str))
+        ]
+if a.aux_text:  # carried as a column so that --limit, --frac and --fold subset it with the training rows
+    _rw = json.load(open(a.aux_text))
+    assert len(_rw) == len(D["train"]), f"--aux_text: {len(_rw)} rewrites for {len(D['train'])} training rows"
+    D["train"]["REWRITE"] = [str(x) for x in _rw]
 if a.add_title:  # the painting's title as the description's first sentence, as the SemArt paper's text input
     for d in D.values():
         d["DESCRIPTION"] = d.TITLE.astype(str).str.strip().str.rstrip(".") + ". " + d.DESCRIPTION.astype(str)
 n_grid = 5 if (a.coarse or a.regions) else 21  # views kept from the grid cache: global + 2x2 (+ 4x4)
 X = {s: torch.load(f"{a.feats}/tiles_{s}.pt")[:, :n_grid].float() for s in D}
+CE = X["train"].shape[
+    -1
+]  # CLIP feature size; with --dino the DINOv2 features follow it on the last axis of X
+if a.dino:  # carried inside X so that --limit, --frac and --fold subset both caches alike
+    assert (
+        not a.regions and a.image == "tiles" and a.tile_arch == "transformer"
+    ), "--dino: grid tile Transformer only"
+    # both caches are fp16 on disk: kept fp16 in memory (lossless; image_side upcasts), as two runs share 16 GB RAM
+    X = {s: torch.cat([X[s].half(), torch.load(f"{a.dino}/dino_{s}.pt")[:, :n_grid].half()], -1) for s in D}
 VM = BX = None  # with --regions: which views exist (boxes vary per painting) and the boxes
 if a.regions:
     Rg = {s: torch.load(f"{a.regions}/regions_{s}.pt") for s in D}
@@ -225,6 +284,18 @@ start = {
     )
     for s, t in TOK.items()
 }
+EVT = json.load(open(a.eval_text)) if a.eval_text else {}
+for (
+    name,
+    L,
+) in EVT.items():  # --eval_text: test queries with replaced texts (raw text, names kept), same pipeline
+    assert len(L) == len(D["test"]), f"--eval_text {name}: {len(L)} texts for {len(D['test'])} test rows"
+    dv = D["test"].copy()
+    dv["DESCRIPTION"] = [o if t is None else t for t, o in zip(L, dv.DESCRIPTION.astype(str))]
+    TOK[f"ev_{name}"] = tokens(dv, False)
+    start[f"ev_{name}"] = torch.cat(
+        [torch.zeros(1, dtype=torch.long), torch.bincount(TOK[f"ev_{name}"][2], minlength=len(dv)).cumsum(0)]
+    )
 
 
 split_fn = sents_v2 if a.split == "v2" else sents
@@ -281,7 +352,9 @@ if a.image == "tiles":
     mods["tiles"] = (
         TilePool(n_views=X["train"].shape[1])
         if a.tile_arch == "pool"
-        else TileTransformer(a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid)
+        else TileTransformer(
+            a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid, ed=X["train"].shape[-1] - CE
+        )
     )
 if a.local:
     mods["head"] = Head(n_views=X["train"].shape[1] if a.view_bias else 0)
@@ -295,6 +368,24 @@ if a.img_lora:
     vm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     mods["vis"], mods["vproj"] = vm.vision_model, vm.visual_projection
 mods = mods.to(dev)
+AUXT = None
+if (
+    a.aux_text
+):  # targets from the frozen text tower (the LoRA B matrices are still zero here, so this is frozen CLIP)
+    with torch.no_grad():
+        _L = D["train"].REWRITE.tolist()
+        _T = []
+        for i in range(0, len(_L), 256):
+            b = tok(_L[i : i + 256], padding=True, truncation=True, max_length=77, return_tensors="pt")
+            with torch.autocast(**amp):
+                e = tproj(
+                    txt(
+                        input_ids=b["input_ids"].to(dev), attention_mask=b["attention_mask"].to(dev)
+                    ).pooler_output
+                )
+            _T.append(F.normalize(e.float(), dim=-1))
+        AUXT = torch.cat(_T)
+    print("aux targets", tuple(AUXT.shape), flush=True)
 logit_scale = nn.Parameter(logit_scale.data.to(dev))
 lora_p = [q for k in ("txt", "vis") if k in mods for q in mods[k].parameters() if q.requires_grad]
 mix_p = [mods["head"].mix] if a.local else []
@@ -361,6 +452,7 @@ def views(
 def image_side(
     x, drop=0.0, g=None, vm=None, bx=None
 ):  # x [B, n_views, 768] -> painting embedding [B, 768], views [B, n_views, 768]; g replaces the cached global view
+    x, xd = x[..., :CE], (nrm(x[..., CE:].to(dev)) if a.dino else None)
     x = nrm(x.to(dev))
     if g is not None:
         x = torch.cat([g[:, None], x[:, 1:]], 1)
@@ -368,7 +460,8 @@ def image_side(
         return x[:, 0], x
     vm = None if vm is None else vm.to(dev)
     with torch.autocast(**amp):
-        u, V = mods["tiles"](x, drop, vm, None if bx is None else bx.to(dev))
+        kw = {"xd": xd} if a.dino else {}  # TilePool takes no DINOv2 input
+        u, V = mods["tiles"](x, drop, vm, None if bx is None else bx.to(dev), **kw)
     if vm is not None:  # missing boxes repeat the global view: a duplicate never changes a max over views
         V = torch.where(vm[..., None], V, V[:, :1])
     return nrm(u), V.float()
@@ -469,8 +562,18 @@ if (
         )
         cv, ci = torch.full((n, K), -1e9, device=dev), torch.zeros(n, K, dtype=torch.long, device=dev)
         with torch.no_grad():
+            G = (  # with --img_lora the whole view goes through the LoRA image tower, as in evaluate()
+                torch.cat(
+                    [
+                        glob(px)
+                        for px, _ in DataLoader(Pix(split, eval_tf), batch_size=128, num_workers=a.workers)
+                    ]
+                )
+                if a.img_lora
+                else None
+            )
             for i in range(0, n, 256):
-                u, V = image_side(**views(split, slice(i, i + 256)))
+                u, V = image_side(**views(split, slice(i, i + 256)), g=None if G is None else G[i : i + 256])
                 U.append(u)
                 VV.append(V)
             U, VV = torch.cat(U), torch.cat(VV)
@@ -613,6 +716,20 @@ def evaluate(split, tkey):
     return torch.cat(S)
 
 
+if a.eval_text:  # text -> image ranks of every test query under each text variant, with a trained checkpoint
+    st = torch.load(a.eval_ckpt, map_location="cpu")
+    mods.load_state_dict(st["mods"], strict=False)
+    logit_scale.data = st["logit_scale"].to(dev)
+    out, rows = {"test_idx": list(range(len(D["test"])))}, []
+    for name in ["test_raw"] + [f"ev_{k}" for k in EVT]:
+        r = ranks(evaluate("test", name))
+        out[f"rank_{name}"] = r.tolist()
+        rows.append({"variant": name, **metrics(r), "rare R@1": metrics(r[rare])["R@1"]})
+    pd.DataFrame(out).to_csv(f"{od}/eval_text_ranks.csv", index=False)
+    print(pd.DataFrame(rows).round(1).to_string(index=False))
+    raise SystemExit
+
+
 def targets(idx):  # metadata soft targets for batch idx (losses.soft_targets); identity when --eps 0
     return soft_targets({f: codes[f][idx] for f in alpha}, alpha, a.eps).to(dev)
 
@@ -641,7 +758,66 @@ if a.hard_key:
     )[0]
 
 
+NB = None  # --mine: [ntr, k] neighbour indices of each training text, refreshed every epoch
+_wk = (D["train"].AUTHOR.astype(str) + "|" + D["train"].TITLE.astype(str).str.lower().str.strip()).to_numpy()
+_wat = (D["train"].AUTHOR.astype(str) + "|" + D["train"].TYPE.astype(str)).to_numpy()
+_tw = [
+    {
+        w
+        for w in re.findall(r"[a-z]+", str(t).lower())
+        if len(w) > 2 and w not in ("the", "and", "with", "from")
+    }
+    for t in D["train"].TITLE
+]
+
+
+@torch.no_grad()
+def mine_neighbours():  # current model, global score only (cached global view; fast) -> [ntr, k] confusions
+    mods.eval()
+    U = torch.cat([image_side(**views("train", slice(i, i + 256)))[0] for i in range(0, ntr, 256)])
+    out = []
+    for i in range(0, ntr, 512):
+        idx = torch.arange(i, min(ntr, i + 512))
+        v = text_side("train", idx)[0]
+        S = (v @ U.T).float()
+        S[torch.arange(len(idx)), idx.to(dev)] = -1e9  # not the painting itself
+        out.append(S.topk(a.mine + 8, 1).indices.cpu())
+    T = torch.cat(out).numpy()
+    keep = _wk[T] != _wk[:, None]  # drop versions of the same work
+    if a.mine_strict:  # same author and type, or titles sharing at least half of their words
+        keep &= _wat[T] != _wat[:, None]
+        for i in range(ntr):
+            ti = _tw[i]
+            for c in range(T.shape[1]):
+                if keep[i, c] and ti and len(ti & _tw[T[i, c]]) >= 0.5 * min(len(ti), len(_tw[T[i, c]])):
+                    keep[i, c] = False
+    NBk = np.full((ntr, a.mine), -1)
+    for i in range(ntr):
+        c = T[i][keep[i]][: a.mine]
+        NBk[i, : len(c)] = c
+    mods.train()
+    return NBk
+
+
 def epoch_batches():  # list of nb index tensors; with --hard_key, chunks of hard_chunk same-key paintings, chunks shuffled
+    if NB is not None:  # anchors in random order, each with its first unused neighbours; every painting once
+        used = np.zeros(ntr, dtype=bool)
+        ch = []
+        for i in np.random.permutation(ntr):
+            if used[i]:
+                continue
+            if used.mean() >= a.mine_frac:  # the rest of the epoch in random order, one painting per "group"
+                ch.append(np.array([i]))
+                used[i] = True
+                continue
+            cand = [j for j in NB[i] if j >= 0 and not used[j]]
+            if a.mine_sample:
+                cand = list(np.random.permutation(cand))
+            g = [i] + cand[: a.hard_chunk - 1]
+            used[g] = True
+            ch.append(np.array(g))
+        perm = torch.from_numpy(np.concatenate([ch[k] for k in np.random.permutation(len(ch))]))
+        return [perm[b * a.bs : (b + 1) * a.bs] for b in range(nb)] if ntr >= a.bs else [perm]
     if hard is None:
         perm = torch.randperm(ntr)
     else:
@@ -671,6 +847,8 @@ torch.save(trainable_state(), f"{od}/best.pt")
 for ep in range(1, a.epochs + 1):
     mods.train()
     tot, diag, same = 0, 0, 0
+    if a.mine:
+        NB = mine_neighbours()
     B = epoch_batches()
     it_ = (
         DataLoader(Pix("train", train_tf), batch_sampler=B, num_workers=a.workers)
@@ -684,6 +862,10 @@ for ep in range(1, a.epochs + 1):
         lg = logit_scale.exp().clamp(max=a.max_scale) * score(v, E, owner, u, V).T  # images x texts
         Q = targets(idx)
         loss = hn_infonce(lg, a.hn_beta) if a.hn_beta > 0 else soft_target_infonce(lg, Q)
+        if (
+            AUXT is not None
+        ):  # distillation: description embedding -> its own rewrite, against the batch's others
+            loss = loss + a.aux_w * infonce((v @ AUXT[idx.to(dev)].T) / a.aux_tau)
         if a.local_loss > 0:  # auxiliary loss on the local (sentence-tile) score alone
             loss = loss + a.local_loss * infonce(logit_scale.exp().clamp(max=a.max_scale) * score.last_local)
         opt.zero_grad(set_to_none=True)
