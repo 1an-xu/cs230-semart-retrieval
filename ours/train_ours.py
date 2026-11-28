@@ -726,6 +726,8 @@ if a.eval_text:  # text -> image ranks of every test query under each text varia
         out[f"rank_{name}"] = r.tolist()
         rows.append({"variant": name, **metrics(r), "rare R@1": metrics(r[rare])["R@1"]})
     pd.DataFrame(out).to_csv(f"{od}/eval_text_ranks.csv", index=False)
+    torch.save(evaluate("val", "val"), f"{od}/val_scores.pt")  # texts x images, for late-fusion tuning on validation
+    torch.save(evaluate("test", "test_raw"), f"{od}/test_scores_raw.pt")
     print(pd.DataFrame(rows).round(1).to_string(index=False))
     raise SystemExit
 
