@@ -50,6 +50,10 @@
 #                   into the tile Transformer: each view token gets Linear(1024->d) of its DINOv2 CLS added to its input.
 # --add_rewrite t prepend an LLM rewrite of each description (caption style, the LLM saw the text only) as its first
 #                   sentence, in every split; t is a path template with {split}, e.g. rewrites/rewrite_{split}_7b.json.
+# --cap_dir d     direction B: Qwen3-Embedding vectors (tools/qwen3_embed.py) of a VLM description of every painting
+#                   (cap_<split>.pt) and of every query (q_<split>.pt, q_test_masked.pt). With --cap_token the painting's
+#                   vector is one more token in the tile Transformer; with --cap_score the score gains g * cos(q, c'),
+#                   c' = normalise(c + A c) with A zero-initialised and g learned (init 0.3), as extra embedding dims.
 # --aux_text f    distillation from LLM rewrites (training only): f is a JSON list, one caption-style rewrite of what is
 #                   visible per training row (no image seen). Each rewrite is encoded once by the frozen CLIP text tower;
 #                   an extra symmetric InfoNCE (weight --aux_w, temperature --aux_tau) pulls the model's embedding of the
@@ -185,6 +189,9 @@ p.add_argument(
 p.add_argument(
     "--add_rewrite", default="", help="path template with {split}: JSON list of rewrites per split"
 )
+p.add_argument("--cap_dir", default="", help="dir with Qwen3 vectors of VLM descriptions and queries (direction B)")
+p.add_argument("--cap_token", action="store_true", help="--cap_dir: VLM description as a tile Transformer token")
+p.add_argument("--cap_score", action="store_true", help="--cap_dir: learned query-description text score")
 p.add_argument(
     "--aux_text", default="", help="JSON list of rewrites of the training descriptions (distillation)"
 )
@@ -209,6 +216,8 @@ torch.manual_seed(a.seed)
 np.random.seed(a.seed)
 rd = lambda s: pd.read_csv(f"{a.data}/semart_{s}.csv", sep="\t", encoding="latin1")
 D = {s: rd(s) for s in ["train", "val", "test"]}
+for _d in D.values():  # original row of each painting, kept through --limit, --frac and --fold (for --cap_dir)
+    _d["ROW"] = np.arange(len(_d))
 if a.add_rewrite:  # rewrite first, as --add_title does with the title; rewrites carry no artist names
     for s_, d in D.items():
         _rw = json.load(open(a.add_rewrite.format(split=s_)))
@@ -263,6 +272,17 @@ if (
     D["train"], X["train"] = D["train"].iloc[keep].reset_index(drop=True), X["train"][keep]
     if VM is not None:
         VM["train"], BX["train"] = VM["train"][keep], BX["train"][keep]
+CAPE = QE = None
+if a.cap_dir:  # direction B vectors, aligned with the (possibly subset) rows
+    assert a.keep_names and (a.cap_token or a.cap_score) and not a.aux_text, "--cap_dir: names kept, with a mode"
+    _ld = lambda f, s: torch.load(f"{a.cap_dir}/{f}").float()[torch.from_numpy(D[s].ROW.values)]
+    CAPE = {s: _ld(f"cap_{s}.pt", s) for s in D}
+    QE = {
+        "train": _ld("q_train.pt", "train"),
+        "val": _ld("q_val.pt", "val"),
+        "test": _ld("q_test_masked.pt", "test"),
+        "test_raw": _ld("q_test.pt", "test"),
+    }
 rare = (D["test"].AUTHOR.map(rd("train").AUTHOR.value_counts()).fillna(0) < 30).to_numpy()
 tok = CLIPTokenizer.from_pretrained(a.tok or "openai/clip-vit-large-patch14")
 _t = tok("a portrait of an old man")["input_ids"]
@@ -353,9 +373,19 @@ if a.image == "tiles":
         TilePool(n_views=X["train"].shape[1])
         if a.tile_arch == "pool"
         else TileTransformer(
-            a.d, a.ffn, n_grid=n_grid, n_reg=X["train"].shape[1] - n_grid, ed=X["train"].shape[-1] - CE
+            a.d,
+            a.ffn,
+            n_grid=n_grid,
+            n_reg=X["train"].shape[1] - n_grid,
+            ed=X["train"].shape[-1] - CE,
+            cap_dim=CAPE["train"].shape[1] if a.cap_token else 0,
         )
     )
+if a.cap_score:  # text-text term: g (learned) and a zero-initialised adapter A on the description vectors
+    mods["capsc"] = nn.Module()
+    mods["capsc"].g = nn.Parameter(torch.tensor(0.3))
+    mods["capsc"].A = nn.Linear(CAPE["train"].shape[1], CAPE["train"].shape[1], bias=False)
+    nn.init.zeros_(mods["capsc"].A.weight)
 if a.local:
     mods["head"] = Head(n_views=X["train"].shape[1] if a.view_bias else 0)
 if a.img_lora:
@@ -412,6 +442,9 @@ def text_side(key, idx):  # -> text embedding [n, 768], sentence embeddings, own
         with torch.autocast(**amp):
             Ep = nrm(tproj(txt(input_ids=pids.to(dev), attention_mask=pam.to(dev)).pooler_output))
         return nrm(v), Ep, powner.to(dev)
+    if a.cap_score:  # extra dims g * q: their dot product with the image side's c' adds g * cos(q, c') to the score
+        q = QE.get(key, QE["test_raw"])[idx.cpu() if torch.is_tensor(idx) else idx].to(dev)
+        return torch.cat([nrm(v), mods["capsc"].g * q], 1), E, owner
     return nrm(v), E, owner
 
 
@@ -445,12 +478,15 @@ def views(
     split, ix
 ):  # image_side inputs for rows ix of a split: view features, and with --regions mask and boxes
     return dict(
-        x=X[split][ix], vm=None if VM is None else VM[split][ix], bx=None if BX is None else BX[split][ix]
+        x=X[split][ix],
+        vm=None if VM is None else VM[split][ix],
+        bx=None if BX is None else BX[split][ix],
+        ce=None if CAPE is None else CAPE[split][ix],
     )
 
 
 def image_side(
-    x, drop=0.0, g=None, vm=None, bx=None
+    x, drop=0.0, g=None, vm=None, bx=None, ce=None
 ):  # x [B, n_views, 768] -> painting embedding [B, 768], views [B, n_views, 768]; g replaces the cached global view
     x, xd = x[..., :CE], (nrm(x[..., CE:].to(dev)) if a.dino else None)
     x = nrm(x.to(dev))
@@ -461,9 +497,14 @@ def image_side(
     vm = None if vm is None else vm.to(dev)
     with torch.autocast(**amp):
         kw = {"xd": xd} if a.dino else {}  # TilePool takes no DINOv2 input
+        if a.cap_token:
+            kw["cap"] = nrm(ce.to(dev))
         u, V = mods["tiles"](x, drop, vm, None if bx is None else bx.to(dev), **kw)
     if vm is not None:  # missing boxes repeat the global view: a duplicate never changes a max over views
         V = torch.where(vm[..., None], V, V[:, :1])
+    if a.cap_score:
+        c = ce.to(dev).float()
+        return torch.cat([nrm(u), nrm(c + mods["capsc"].A(c))], 1), V.float()
     return nrm(u), V.float()
 
 

@@ -70,9 +70,13 @@ class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024 (21
     # ed > 0 (--dino): each grid view also carries a frozen DINOv2 feature (ed-d), projected by its own Linear and
     # added to the view's input token; the residual stays in CLIP space, so DINOv2 enters only through the output
     # layers (zero-initialised: training still starts from frozen CLIP).
-    def __init__(s, d, ffn, e=768, n_grid=21, n_reg=0, ed=0):
+    # cap_dim > 0 (--cap_token): one extra token from a text embedding of a VLM description of the painting,
+    # projected and tagged with its own type embedding; it takes part in attention but is not returned as a view.
+    def __init__(s, d, ffn, e=768, n_grid=21, n_reg=0, ed=0, cap_dim=0):
         super().__init__()
         s.n_grid = n_grid
+        if cap_dim:
+            s.cap, s.captype = nn.Linear(cap_dim, d), nn.Parameter(torch.randn(1, 1, d) * 0.02)
         if ed:
             s.dinp = nn.Linear(ed, d)
         s.inp, s.out = nn.Linear(e, d), nn.Linear(d, e)
@@ -92,7 +96,7 @@ class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024 (21
         if n_reg:
             s.box, s.reg = nn.Linear(4, d), nn.Parameter(torch.randn(1, 1, d) * 0.02)
 
-    def forward(s, x, drop=0.0, valid=None, boxes=None, xd=None):
+    def forward(s, x, drop=0.0, valid=None, boxes=None, xd=None, cap=None):
         # x [B, n_grid + n_reg, 768] normalised views, valid [B, n_views] (False = no box), boxes [B, n_reg, 4],
         # xd [B, n_grid, ed] normalised DINOv2 views (--dino) -> painting [B, 768], views [B, n_views, 768]
         g = s.n_grid
@@ -102,14 +106,17 @@ class TileTransformer(nn.Module):  # 1,980,160 parameters at d 256, FFN 1024 (21
         t = [s.cls.expand(len(x), -1, -1), h]
         if x.shape[1] > g:
             t.append(s.inp(x[:, g:]) + s.box(boxes) + s.reg)
+        nv = x.shape[1]
+        if cap is not None:  # cap [B, cap_dim] normalised -> one more token after the views
+            t.append(s.cap(cap)[:, None] + s.captype)
         z = torch.cat(t, 1)
-        pad = torch.zeros(len(x), x.shape[1] + 1, dtype=torch.bool, device=x.device)
+        pad = torch.zeros(len(x), z.shape[1], dtype=torch.bool, device=x.device)
         if valid is not None:
-            pad[:, 1:] = ~valid
-        if drop > 0:  # never the [CLS] or the global view
-            pad[:, 2:] |= torch.rand(len(x), x.shape[1] - 1, device=x.device) < drop
+            pad[:, 1 : 1 + nv] = ~valid
+        if drop > 0:  # never the [CLS], the global view or the caption token
+            pad[:, 2 : 1 + nv] |= torch.rand(len(x), nv - 1, device=x.device) < drop
         o = s.out(s.enc(z, src_key_padding_mask=pad))
-        return x[:, 0] + o[:, 0], x + o[:, 1:]
+        return x[:, 0] + o[:, 0], x + o[:, 1 : 1 + nv]
 
 
 class TilePool(nn.Module):  # 803,841 parameters at 21 views: the tile-side ablation of TileTransformer
