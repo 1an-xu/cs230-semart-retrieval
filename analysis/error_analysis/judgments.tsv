@@ -1,0 +1,41 @@
+case	pick	conf	cue	note
+0	B	med	visual-coarse	architectural background (added later) vs landscape
+1	A	high	visual-coarse	man in armour with red scarf
+2	B	low	knowledge	Deesis range figure; recognised Zvenigorod archangel; text visual cue weak
+3	A	low	none	only biography (lawyer); books on desk a weak hint
+4	?	none	near-duplicate	two El Greco vertical versions of the same composition; text names the Andujar version only
+5	A	high	visual-coarse	Holy Family with Joseph, Child standing on stone parapet, Maria lactans
+6	B	low	visual-coarse	third view: carved shrine flanked by the two panels (B shows shrine; A only the panels)
+7	B	high	visual-local	Tobias with the angel and the fish
+8	?	none	none	only workshop biography (Giovanni Santi, Urbino)
+9	B	high	visual-local	white horse with bowed head in the central group on the ice
+10	B	med	visual-coarse	peasants working in the landscape (A has no figures)
+11	B	high	visual-coarse	picture in picture: Virgin in golden frame with festoons, angels, banderole
+12	B	high	visual-coarse	St Ursula pierced by one arrow, sheltering attendants under her robe
+13	B	high	visual-local	Tobias with the archangel and a large fish
+14	B	high	visual-coarse	Madonna embracing the Child as in Madonna della Sedia, elaborate chair
+15	A	high	visual-local	inscription AETATIS 19 (young man aged 19)
+16	B	high	visual-coarse	Doge's Palace dominating one side, quay with boats and officials
+17	?	none	none	only "a predella panel of Sassetta's Eucharist altar"
+18	?	none	near-duplicate	text says an almost identical version exists; the two are near-identical Bellotto views
+19	B	med	visual-coarse	fresco hall with faux sky ceiling and Phaethon chariot horses on the wall
+20	A	med	visual-coarse	Apollo rising from the sea among Nereids and Tritons, white horses
+21	B	high	visual-local	fruit still life with a walnut, insects and a snail
+22	A	med	visual-coarse	portrait of a woman (Titian's mistress); the only visual cue is the sitter's sex
+23	B	high	visual-coarse	very large gilded altarpiece with predella scenes, gold and ultramarine
+24	A	low	visual-coarse	fruit, fish and dead game on a table: both fit, A has more fruit and game
+25	B	high	visual-local	St Cecilia holding a portative organ
+26	B	high	visual-coarse	Atalanta stooping for an apple as Hippomenes overtakes her
+27	?	none	none	only "fresco in the former chapter house by the Great Cloister"
+28	A	high	visual-coarse	Midas kneeling before Bacchus, Silenus asleep nearby
+29	A	high	visual-coarse	scene split into two levels by an arch in the wall, Christ and an apostle
+30	A	low	knowledge	"animals by Adriaen van de Velde" implies staffage in another painter's landscape
+31	?	none	none	only "outer wing of the Darmstadt Altarpiece"
+32	A	med	visual-coarse	view of Rhenen with a very low horizon (church tower); B is also a low-horizon panorama
+33	B	low	none	"pair to Ship-Wreck": only says what it is NOT (A is the shipwreck)
+34	A	high	visual-coarse	Moses before the burning bush with the Madonna in a circle of rose bushes, angel
+35	B	med	visual-local	elegant company serenaded by musicians, classical building beyond
+36	B	low	knowledge	"Convent of the Rosary" implies a Dominican subject (St Dominic); no visual cue
+37	A	high	visual-coarse	Dutch lady tuning a mandolin with a child beside her
+38	A	high	visual-coarse	Venus waiting while Vulcan forges armour, broken lance on the ground
+39	B	low	knowledge	portrait-type conventions only; both sitters fit
