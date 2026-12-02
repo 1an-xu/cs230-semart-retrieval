@@ -1,0 +1,15 @@
+{
+ "stage1": "out/stage1_imghn/cf_s0.pt",
+ "out": "out/rerank_cf_imghn",
+ "data": "data/SemArt",
+ "K": 16,
+ "Ktest": 20,
+ "d": 256,
+ "layers": 2,
+ "epochs": 10,
+ "patience": 3,
+ "bs": 64,
+ "lr": 0.0002,
+ "drop": 0.1,
+ "seed": 0
+}
